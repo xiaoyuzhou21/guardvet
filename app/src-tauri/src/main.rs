@@ -23,6 +23,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod discover;
+mod engine;
+
 use serde::Serialize;
 use tauri::{DragDropEvent, Emitter, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -145,14 +148,14 @@ fn resolve_sidecar() -> Result<PathBuf, String> {
 /// `vetkit check <kind>`; anything else is honestly "unknown".
 fn classify(path: &Path, is_dir: bool) -> &'static str {
     if is_dir {
-        return "pipefit";
+        return "skill";
     }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     if name == "skill.md" {
-        return "pipefit";
+        return "skill";
     }
     let ext = path
         .extension()
@@ -219,11 +222,11 @@ fn check_path_blocking(path: String, lang: String) -> Result<CheckResult, String
         .map_err(|e| format!("读不到这个路径，可能它已经被移动或删除了：{path}\n（{e}）"))?;
     let kind = classify(Path::new(&path), meta.is_dir());
 
-    // pipefit / unknown: run nothing, say so honestly. The frontend
+    // unknown: run nothing, say so honestly. The frontend
     // localizes the explanation; we only supply the suggested
     // command (for a SKILL.md file, point pipefit at its folder).
-    if kind == "pipefit" || kind == "unknown" {
-        let command = if kind == "pipefit" {
+    if kind == "unknown" {
+        let command = if kind == "skill" {
             let target = if meta.is_dir() {
                 path.clone()
             } else {
@@ -249,7 +252,40 @@ fn check_path_blocking(path: String, lang: String) -> Result<CheckResult, String
         });
     }
 
+    // Built-in engine first: core checks run inside the app, no
+    // external tool required. The sidecar CLI remains for doctor
+    // and full-depth checks.
+    match engine::builtin_check(Path::new(&path), kind, lang == "en") {
+        Ok(report) => {
+            let exit_code = report.exit_code;
+            let value = serde_json::to_value(&report).ok();
+            return Ok(CheckResult {
+                path,
+                kind: kind.to_string(),
+                command: "vetkit 内置安检引擎（App 内直接检查）".to_string(),
+                stdout: serde_json::to_string_pretty(&report).unwrap_or_default(),
+                stderr: String::new(),
+                exit_code: Some(exit_code),
+                report: value,
+                json_fallback: false,
+            });
+        }
+        Err(e) => {
+            return Ok(CheckResult {
+                path,
+                kind: kind.to_string(),
+                command: "vetkit 内置安检引擎（App 内直接检查）".to_string(),
+                stdout: String::new(),
+                stderr: e,
+                exit_code: Some(2),
+                report: None,
+                json_fallback: false,
+            });
+        }
+    }
+    #[allow(unreachable_code)]
     let bin = resolve_sidecar()?;
+    #[allow(unreachable_code)]
     let command = format!(
         "vetkit check {kind} {} --json --lang {lang}",
         display_path(&path)
@@ -371,11 +407,117 @@ async fn pick_dir(app: tauri::AppHandle) -> Result<Option<String>, String> {
     }
 }
 
+/// One-click install into a user-chosen agent app, via the CLI
+/// sidecar (`vetkit install <agent> --dry-run|--yes`). The CLI owns
+/// all safety rules: preview first, backup before overwrite, only
+/// the named target is touched. `action` is preview|install|uninstall.
+fn install_agent_blocking(agent: String, action: String, lang: String) -> Result<DoctorResult, String> {
+    let lang = normalize_lang(&lang);
+    let agent = match agent.as_str() {
+        "claude" | "codex" | "cursor" | "windsurf" | "gemini" => agent,
+        _ => return Err(format!("不认识的 agent：{agent}")),
+    };
+    let bin = resolve_sidecar()?;
+    let args: Vec<&str> = match action.as_str() {
+        "preview" => vec!["install", &agent, "--dry-run", "--lang", lang],
+        "install" => vec!["install", &agent, "--yes", "--lang", lang],
+        "uninstall" => vec!["uninstall", &agent, "--yes", "--lang", lang],
+        _ => return Err(format!("不认识的动作：{action}")),
+    };
+    let out = run_sidecar(&bin, &args)?;
+    Ok(DoctorResult {
+        stdout: out.stdout,
+        stderr: out.stderr,
+        exit_code: out.exit_code,
+        report: None,
+    })
+}
+
+#[tauri::command]
+async fn install_agent(agent: String, action: String, lang: String) -> Result<DoctorResult, String> {
+    tauri::async_runtime::spawn_blocking(move || install_agent_blocking(agent, action, lang))
+        .await
+        .map_err(|e| format!("安装任务意外中断：{e}"))?
+}
+
+/// Export a check report (JSON text from the frontend) via save dialog.
+#[tauri::command]
+async fn export_report(app: tauri::AppHandle, content: String, suggested: String) -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("导出安检报告 / Export report")
+            .set_file_name(suggested)
+            .add_filter("JSON", &["json"])
+            .add_filter("文本 / Text", &["txt", "md"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("打开保存窗口失败：{e}"))?;
+    match picked {
+        Some(tauri_plugin_dialog::FilePath::Path(p)) => {
+            std::fs::write(&p, content).map_err(|e| format!("写报告失败：{e}"))?;
+            Ok(Some(p.to_string_lossy().into_owned()))
+        }
+        Some(tauri_plugin_dialog::FilePath::Url(u)) => Err(format!("只能保存到本地文件：{u}")),
+        None => Ok(None),
+    }
+}
+
+/// Auto-detect locally installed agent apps / skills / MCP servers.
+/// Read-only, names only for MCP, nothing uploaded.
+#[tauri::command]
+async fn discover_local(lang: String) -> Result<discover::Discovery, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = discover::home_dir().ok_or("找不到用户主目录，无法识别本机安装")?;
+        Ok(discover::discover(&home, normalize_lang(&lang) == "en"))
+    })
+    .await
+    .map_err(|e| format!("识别任务意外中断：{e}"))?
+}
+
+/// Check the user-selected discovered items (skills via built-in
+/// engine, MCP entries via config-shape audit). Paths are confined
+/// to known discovery roots.
+#[tauri::command]
+async fn check_selected(
+    items: Vec<discover::Discovered>,
+    lang: String,
+) -> Result<Vec<discover::SelectedReport>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = discover::home_dir().ok_or("找不到用户主目录")?;
+        let en = normalize_lang(&lang) == "en";
+        let mut out = Vec::new();
+        for item in items.iter().take(100) {
+            if !discover::path_allowed(&home, item) {
+                continue;
+            }
+            out.push(match item.kind.as_str() {
+                "skill" => discover::check_skill_item(item, en),
+                "mcp" => discover::check_mcp_item(item, en),
+                _ => continue,
+            });
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("体检任务意外中断：{e}"))?
+}
+
+/// Local update check: report installed vet tool versions and the
+/// update commands. No network — the app never phones home; the
+/// user runs the shown command when they choose.
+#[tauri::command]
+async fn update_check(lang: String) -> Result<DoctorResult, String> {
+    doctor(lang).await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            check_path, doctor, pick_file, pick_dir
+            check_path, doctor, pick_file, pick_dir, export_report, install_agent,
+            discover_local, check_selected, update_check
         ])
         .on_window_event(|window, event| {
             // Forward OS drag-and-drop to the frontend as plain

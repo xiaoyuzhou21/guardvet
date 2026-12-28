@@ -13,10 +13,10 @@ const I18N = {
     routeSvg: "AI 生成 SVG 双轴审查",
     routeCsv: "中文 CSV 乱码 / 长数字 / 公式注入",
     routeDirCode: "技能包目录 / SKILL.md",
-    routePipefit: "pipefit 独立入口（不在 vetkit 内）",
+    routePipefit: "App 内置安检（完整 lint 用 pipefit）",
     pickFile: "或者点这里选文件",
     pickDir: "选技能包目录",
-    dropNote: "只读检查，不会改你的原文件；在本机运行，不上传。vetkit 是聚合入口、不内嵌各工具：工具没装时会如实给出安装命令，绝不假装检查过。",
+    dropNote: "只读检查，不会改你的原文件；在本机运行，不上传。核心安检已内置在 App 里，拖入即检、不装工具也能查；各独立工具做更深的完整检查。",
     doctorTitle: "工具安装状态（vetkit doctor）",
     doctorRefresh: "重新检查",
     doctorSub: "vetkit 只负责分发，真正干活的是下面这些独立工具。缺哪个，展开就能看到 vetkit 给的安装命令。",
@@ -24,13 +24,14 @@ const I18N = {
     foot1: "vetkit 是体检入口，不是杀毒软件；检查通过不等于绝对安全，没查的范围各工具会在报告里明说。",
     footUnsigned: "当前构建未做代码签名（没有买证书），第一次打开可能被系统拦一下，这是未签名软件的正常待遇，打开方法见 app/README.md。",
     clear: "清空上面的报告",
+    exportReport: "导出报告",
     checking: (n) => "正在体检 " + n + " …",
     checkFailed: "体检没跑起来：",
     kindArchive: "压缩包 · unpackvet",
     kindOffice: "Office · sendvet",
     kindSvg: "SVG · svgvet",
     kindCsv: "CSV · mojivet",
-    kindPipefit: "技能包 · pipefit（独立）",
+    kindPipefit: "技能包 · 内置安检",
     kindUnknown: "未识别类型",
     exitOk: "✓ 通过（退出码 0）",
     exit1: "⚠ 发现问题，先看报告（退出码 1）",
@@ -61,6 +62,27 @@ const I18N = {
     installHint: "查看 vetkit 给的安装命令",
     emptyArray: "（空）",
     items: (n) => n + " 项",
+    installTitle: "一键装进你的 agent app",
+    installSub: "选一个 agent app，把 vetkit 主 Skill + MCP 一键写进去。先预览将写什么，确认后才落盘；原配置先备份，可一键卸载回滚。只写你选的那个，不动其它。",
+    installPreview: "预览将写什么",
+    installDo: "一键安装",
+    installUndo: "卸载回滚",
+    installRunning: "正在处理…",
+    installFailed: "没跑起来：",
+    discoverTitle: "本机已装的 Skill / MCP",
+    discoverScan: "自动识别",
+    discoverSub: "自动识别本机 agent app 里装的 Skill 与 MCP，只读扫描、不上传，MCP 只列名称不展示密钥。勾选要查的，一键体检。",
+    discoverAll: "全选",
+    discoverCheck: "一键体检所选",
+    updateCheck: "检查工具更新",
+    discoverIdle: "点「自动识别」开始扫描本机。",
+    discoverScanning: "正在识别本机安装…",
+    discoverNone: "没识别到 Skill / MCP。装好 agent app 后再点自动识别。",
+    discoverCount: (a, s, m) => "识别到 agent app " + a + " 个、Skill " + s + " 个、MCP " + m + " 个。勾选后点一键体检。",
+    discoverPickFirst: "先勾选至少一项再体检。",
+    discoverChecking: "正在体检所选…",
+    fixTitle: "一键修复建议",
+    updateNote: "本地更新检查（不联网）：下面是已装工具版本；要更新时运行 cargo install <工具名> 或各工具 install.sh。",
   },
   en: {
     tagline: "Check before you act.",
@@ -70,10 +92,10 @@ const I18N = {
     routeSvg: "Two-axis review of AI-generated SVG",
     routeCsv: "CSV mojibake / long numbers / formula injection",
     routeDirCode: "Skill folder / SKILL.md",
-    routePipefit: "pipefit, a separate entry point (not in vetkit)",
+    routePipefit: "Built-in check (full lint via pipefit)",
     pickFile: "Or click to pick a file",
     pickDir: "Pick a skill folder",
-    dropNote: "Read-only: your file is never modified, nothing is uploaded. vetkit is an aggregator and embeds none of the tools — if a tool is missing it shows the install command instead of pretending a check happened.",
+    dropNote: "Read-only, local, nothing uploaded. Core checks are built into the app — drop and check without installing tools; standalone tools go deeper.",
     doctorTitle: "Tool installation status (vetkit doctor)",
     doctorRefresh: "Re-check",
     doctorSub: "vetkit only routes; the independent tools below do the work. Expand a missing one to see the install command vetkit suggests.",
@@ -81,13 +103,14 @@ const I18N = {
     foot1: "vetkit is a check-up entry point, not antivirus. Passing a check does not mean absolute safety; each tool states what it did not cover.",
     footUnsigned: "This build is not code-signed (no certificate purchased), so your OS may warn on first launch. That is normal for unsigned software; see app/README.md for how to open it.",
     clear: "Clear reports above",
+    exportReport: "Export report",
     checking: (n) => "Checking " + n + " …",
     checkFailed: "The check did not run: ",
     kindArchive: "Archive · unpackvet",
     kindOffice: "Office · sendvet",
     kindSvg: "SVG · svgvet",
     kindCsv: "CSV · mojivet",
-    kindPipefit: "Skill pack · pipefit (separate)",
+    kindPipefit: "Skill pack · built-in check",
     kindUnknown: "Unrecognized type",
     exitOk: "✓ Passed (exit 0)",
     exit1: "⚠ Findings — read the report (exit 1)",
@@ -118,6 +141,27 @@ const I18N = {
     installHint: "Show the install command from vetkit",
     emptyArray: "(empty)",
     items: (n) => n + " items",
+    installTitle: "One-click install into your agent app",
+    installSub: "Pick an agent app and write the vetkit Skill + MCP config into it. Preview first, confirm to apply; your existing config is backed up and one click rolls back. Only the app you pick is touched.",
+    installPreview: "Preview changes",
+    installDo: "Install",
+    installUndo: "Uninstall / roll back",
+    installRunning: "Working…",
+    installFailed: "Did not run: ",
+    discoverTitle: "Skills / MCP installed on this machine",
+    discoverScan: "Auto-detect",
+    discoverSub: "Auto-detect skills and MCP servers in your local agent apps. Read-only, nothing uploaded; MCP entries are listed by name only, secrets never shown. Tick what to check, then run.",
+    discoverAll: "Select all",
+    discoverCheck: "Check selected",
+    updateCheck: "Check tool updates",
+    discoverIdle: "Click Auto-detect to scan this machine.",
+    discoverScanning: "Detecting local installs…",
+    discoverNone: "No skills / MCP found. Install an agent app, then auto-detect again.",
+    discoverCount: (a, s, m) => "Found " + a + " agent app(s), " + s + " skill(s), " + m + " MCP server(s). Tick items and check.",
+    discoverPickFirst: "Tick at least one item first.",
+    discoverChecking: "Checking selected…",
+    fixTitle: "Fix suggestions",
+    updateNote: "Local update check (no network): installed tool versions below; update with cargo install <tool> or each tool's install.sh.",
   },
 };
 
@@ -245,7 +289,7 @@ function renderJson(value, depth) {
 function kindLabel(kind) {
   return {
     archive: t().kindArchive, office: t().kindOffice, svg: t().kindSvg,
-    csv: t().kindCsv, pipefit: t().kindPipefit, unknown: t().kindUnknown,
+    csv: t().kindCsv, pipefit: t().kindPipefit, skill: t().kindPipefit, unknown: t().kindUnknown,
   }[kind] || kind;
 }
 
@@ -269,11 +313,12 @@ function rawBlock(label, text) {
   return '<div class="raw-label">' + esc(label) + "</div><pre>" + esc(text) + "</pre>";
 }
 
-function renderReport(r) {
+function renderReport(r, idx) {
   let html = '<article class="report"><div class="report-head">' +
     '<span class="report-name">' + esc(baseName(r.path)) + "</span>" +
     '<span class="kind-tag">' + esc(kindLabel(r.kind)) + "</span>" +
-    exitBadge(r.exit_code) + "</div>" +
+    exitBadge(r.exit_code) +
+    (r.report ? '<button type="button" class="copy" data-export="' + idx + '">' + esc(t().exportReport) + "</button>" : "") + "</div>" +
     '<div class="report-path">' + esc(r.path) + "</div>";
 
   if (r.kind === "pipefit") {
@@ -313,7 +358,14 @@ function renderReport(r) {
 }
 
 function renderReports() {
-  $("reports").innerHTML = results.map(renderReport).join("");
+  $("reports").innerHTML = results.map((r, i) => renderReport(r, i)).join("");
+  $("reports").querySelectorAll("[data-export]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const r = results[Number(btn.getAttribute("data-export"))];
+      try { await invoke("export_report", { content: JSON.stringify(r.report, null, 2), suggested: "vetkit-report.json" }); }
+      catch (e) { setStatus(t().checkFailed + e, true); }
+    });
+  });
   $("clearBtn").hidden = results.length === 0;
   bindCopyButtons($("reports"));
 }
@@ -438,3 +490,19 @@ listen("vetkit://path-dropped", (ev) => {
 
 applyLang();
 runDoctor();
+
+async function runInstall(action) {
+  const agent = $("agentSelect").value;
+  const body = $("installBody");
+  body.innerHTML = '<p class="muted">' + esc(t().installRunning) + "</p>";
+  try {
+    const r = await invoke("install_agent", { agent: agent, action: action, lang: lang });
+    const text = [r.stdout, r.stderr].filter(Boolean).join("\n");
+    body.innerHTML = "<pre>" + esc(text) + "</pre>";
+  } catch (e) {
+    body.innerHTML = '<p class="muted">' + esc(t().installFailed + e) + "</p>";
+  }
+}
+$("installPreviewBtn").addEventListener("click", () => runInstall("preview"));
+$("installBtn").addEventListener("click", () => runInstall("install"));
+$("uninstallBtn").addEventListener("click", () => runInstall("uninstall"));

@@ -53,6 +53,42 @@
     <div id="doctorBody"><p class="muted" data-i18n="doctorLoading">正在查询…</p></div>
   </section>
 
+  <section id="discoverPanel" class="doctor" aria-label="本机 Skill 与 MCP 识别">
+    <div class="doctor-head">
+      <h2 data-i18n="discoverTitle">本机已装的 Skill / MCP</h2>
+      <button id="discoverBtn" type="button" class="small" data-i18n="discoverScan">自动识别</button>
+    </div>
+    <p class="doctor-sub" data-i18n="discoverSub">自动识别本机 agent app 里装的 Skill 与 MCP，只读扫描、不上传，MCP 只列名称不展示密钥。勾选要查的，一键体检。</p>
+    <div class="pick-row">
+      <button id="discoverAllBtn" type="button" class="small" data-i18n="discoverAll">全选</button>
+      <button id="discoverCheckBtn" type="button" class="pick" data-i18n="discoverCheck">一键体检所选</button>
+      <button id="discoverExportBtn" type="button" class="small" data-i18n="exportReport">导出报告</button>
+      <button id="updateCheckBtn" type="button" class="small" data-i18n="updateCheck">检查工具更新</button>
+    </div>
+    <div id="discoverBody"><p class="muted" data-i18n="discoverIdle">点「自动识别」开始扫描本机。</p></div>
+    <div id="discoverReports"></div>
+  </section>
+
+  <section id="installPanel" class="doctor" aria-label="一键装进 agent app">
+    <div class="doctor-head">
+      <h2 data-i18n="installTitle">一键装进你的 agent app</h2>
+    </div>
+    <p class="doctor-sub" data-i18n="installSub">选一个 agent app，把 vetkit 主 Skill + MCP 一键写进去。先预览将写什么，确认后才落盘；原配置先备份，可一键卸载回滚。只写你选的那个，不动其它。</p>
+    <div class="pick-row">
+      <select id="agentSelect" aria-label="agent app">
+        <option value="claude">Claude Code</option>
+        <option value="codex">Codex</option>
+        <option value="cursor">Cursor</option>
+        <option value="windsurf">Windsurf</option>
+        <option value="gemini">Gemini CLI</option>
+      </select>
+      <button id="installPreviewBtn" type="button" class="small" data-i18n="installPreview">预览将写什么</button>
+      <button id="installBtn" type="button" class="pick" data-i18n="installDo">一键安装</button>
+      <button id="uninstallBtn" type="button" class="small" data-i18n="installUndo">卸载回滚</button>
+    </div>
+    <div id="installBody"></div>
+  </section>
+
   <footer class="foot">
     <p data-i18n="foot1">vetkit 是体检入口，不是杀毒软件；检查通过不等于绝对安全，没查的范围各工具会在报告里明说。</p>
     <p class="foot-small" data-i18n="footUnsigned">当前构建未做代码签名（没有买证书），第一次打开可能被系统拦一下，这是未签名软件的正常待遇，打开方法见 app/README.md。</p>
