@@ -1,0 +1,74 @@
+# vetkit — one entry point for the vet tool family
+
+**One binary, one MCP server, one routing Skill. Chinese by default, `--lang en` for English.**
+
+> Let your AI install it, one sentence: `Install vetkit for me: curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh, then run vetkit doctor to see which tools are still missing`
+
+vetkit is an **aggregation layer**, not a bundle: subcommands forward to the independently installed tools, passing arguments and exit codes through verbatim. When a tool is missing, vetkit prints a one-line install command instead of pretending to run. Every tool still installs and works on its own; vetkit is just the unified entry.
+
+## Subcommands
+
+| Subcommand | Forwards to | What it does |
+|---|---|---|
+| `vetkit check archive <file>` | unpackvet | Vet ZIP/TAR/gzip before extraction |
+| `vetkit check office <file>` | sendvet | Check Office files for hidden-data leaks before sending |
+| `vetkit check svg <file>` | svgvet | Security + quality vetting for AI-generated SVG |
+| `vetkit check csv <file>` | mojivet | Chinese CSV mojibake / long-number / formula-injection check (`--fix --out <new>` to fix) |
+| `vetkit audit allow [path]` | allowvet | Audit agent allowlists for silent allows |
+| `vetkit ingest pack\|verify\|...` | ingestvet | Deterministic pack + receipt before feeding files to an agent |
+| `vetkit receipt seal\|verify\|...` | receiptvet | Deterministic receipt ledger (receipt/1) + taint authorization (taint/1) |
+| `vetkit probe run\|batch\|doctor` | probevet | Bounded parallel command runner |
+| `vetkit ctx assert\|query\|scan\|...` | ctxscrub | Context governance ledger |
+| `vetkit course stoploss\|gate\|...` | coursevet | Course-check Skill script |
+| `vetkit make diorama` | dioramafit | Seeded miniature island GLB + preview |
+| `vetkit make poster <file.gpx>` | routeposter | GPX vertical animated SVG poster |
+| `vetkit image meta\|batch` | metamop / dragpic-studio | Image web tools (no CLI; prints where to get them) |
+| `vetkit doctor [--json]` | — | Installation status of every tool |
+| `vetkit mcp` | — | Single MCP server over stdio, all subcommands as tools |
+
+All arguments except `--lang zh|en` (any position, default Chinese) pass through verbatim; see each tool's own `--help` for its flags and exit codes. Exit codes are the target tool's own; 127 = tool not installed, 2 = usage error, `doctor` exits 1 when something is missing.
+
+Not merged in: [pipefit](https://github.com/xiaoyuzhou21/pipefit) (independent mainline), descfit (merging into pipefit describe), enclofit (hardware-toy corner).
+
+## Install
+
+macOS / Linux (downloads the Release binary, verifies SHA256, installs to `~/.local/bin`, no sudo, no telemetry):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex
+```
+
+With a Rust toolchain: `cargo install vetkit`. Or grab a prebuilt binary from [Releases](https://github.com/xiaoyuzhou21/vetkit/releases), verify `SHA256SUMS.txt`, and put `vetkit` on PATH.
+
+Then run `vetkit doctor`.
+
+## MCP
+
+```json
+{
+  "mcpServers": {
+    "vetkit": { "command": "vetkit", "args": ["mcp"] }
+  }
+}
+```
+
+Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `check_csv`, `audit_allow`, `ingest`, `receipt`, `probe`, `ctx`, `course`, `make_diorama`, `make_poster`, `doctor`, `image_guide`. Check tools take a `file` path; others take an `args` array passed through verbatim. A missing underlying tool returns an error with its install command — never a fake pass.
+
+## Skill
+
+[`skills/vetkit/SKILL.md`](skills/vetkit/SKILL.md) is the routing playbook for agents: which subcommand for which situation, how to read exit codes, what to do when a tool is missing.
+
+## Honest limits
+
+- vetkit embeds no checking logic; check quality is each tool's own. vetkit guarantees routing, exit-code pass-through, and missing-tool guidance.
+- The `image` group is web tools (local-only); vetkit only points to them.
+- `course` is a Skill script (Python 3.9+); vetkit finds it in common skills directories.
+- Zero dependencies, single-file Rust, `#![forbid(unsafe_code)]`.
+
+License: MIT. 中文说明见 [README.md](README.md)。

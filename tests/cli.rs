@@ -1,0 +1,208 @@
+//! 集成测试：帮助/版本/doctor/缺失提示/转发透传/MCP 协议。
+//! 转发测试用临时目录里的假工具脚本，不依赖真工具是否安装。
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+fn vetkit() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_vetkit"))
+}
+
+fn run(args: &[&str]) -> (i32, String, String) {
+    let out = vetkit().args(args).output().expect("run vetkit");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// 一个空 HOME + 空 PATH 的环境：保证所有工具都“未安装”。
+fn run_isolated(args: &[&str]) -> (i32, String, String) {
+    let home = temp_dir("home");
+    let out = vetkit()
+        .args(args)
+        .env("PATH", "/nonexistent-vetkit-test")
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .output()
+        .expect("run vetkit isolated");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "vetkit-test-{}-{}-{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn help_zh_default_and_en() {
+    let (code, out, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("统一入口"), "zh help: {}", out);
+    assert!(out.contains("check archive"));
+    let (code, out, _) = run(&["--lang", "en", "--help"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("one entry point"), "en help: {}", out);
+}
+
+#[test]
+fn version() {
+    let (code, out, _) = run(&["--version"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("vetkit 0.1.0"), "{}", out);
+}
+
+#[test]
+fn unknown_subcommand_exits_2() {
+    let (code, _, err) = run(&["pipefit"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("未知子命令"), "{}", err);
+}
+
+#[test]
+fn missing_tool_gives_install_hint_127() {
+    let (code, _, err) = run_isolated(&["check", "svg", "a.svg"]);
+    assert_eq!(code, 127);
+    assert!(err.contains("未找到工具 `svgvet`"), "{}", err);
+    assert!(err.contains("cargo install svgvet"), "{}", err);
+    assert!(err.contains("install.sh"), "{}", err);
+}
+
+#[test]
+fn doctor_json_reports_missing() {
+    let (code, out, _) = run_isolated(&["doctor", "--json"]);
+    assert_eq!(code, 1, "doctor with missing tools exits 1: {}", out);
+    assert!(out.contains("\"name\":\"unpackvet\""), "{}", out);
+    assert!(out.contains("\"found\":false"), "{}", out);
+    assert!(out.contains("cargo install unpackvet"), "{}", out);
+    assert!(out.contains("\"name\":\"coursevet\""), "{}", out);
+    assert!(out.contains("\"kind\":\"web\""), "{}", out);
+}
+
+#[test]
+fn image_guide_is_honest_web_only() {
+    let (code, out, _) = run(&["image", "meta"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("metamop"), "{}", out);
+    assert!(out.contains("没有 CLI"), "{}", out);
+    let (code, _, _) = run(&["image", "nope"]);
+    assert_eq!(code, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn forwards_args_and_exit_code() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin");
+    let fake = dir.join("svgvet");
+    std::fs::write(&fake, "#!/bin/sh\necho \"fake-svgvet:$*\"\nexit 3\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home2");
+    let out = vetkit()
+        .args(["check", "svg", "a.svg", "--json"])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "exit code pass-through");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("fake-svgvet:check a.svg --json"),
+        "{}",
+        stdout
+    );
+    // svgvet 不接受 --lang，vetkit 不应转发它
+    assert!(!stdout.contains("--lang"), "{}", stdout);
+}
+
+#[cfg(unix)]
+#[test]
+fn forwards_lang_to_lang_capable_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin2");
+    let fake = dir.join("unpackvet");
+    std::fs::write(&fake, "#!/bin/sh\necho \"fake-unpackvet:$*\"\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home3");
+    let out = vetkit()
+        .args(["check", "archive", "a.zip"])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    // 中文默认：转发 --lang zh
+    assert!(
+        stdout.contains("fake-unpackvet:check a.zip --lang zh"),
+        "{}",
+        stdout
+    );
+}
+
+#[test]
+fn mcp_initialize_list_and_call_doctor() {
+    let home = temp_dir("mcphome");
+    let mut child = vetkit()
+        .arg("mcp")
+        .env("PATH", "/nonexistent-vetkit-test")
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"doctor","arguments":{{}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"check_svg","arguments":{{"file":"a.svg"}}}}}}"#
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "one reply per request: {}", stdout);
+    assert!(lines[0].contains("\"name\":\"vetkit\""), "{}", lines[0]);
+    assert!(lines[1].contains("\"check_archive\""), "{}", lines[1]);
+    assert!(lines[1].contains("\"make_poster\""), "{}", lines[1]);
+    // doctor：工具全缺失 → isError true 且带安装命令
+    assert!(lines[2].contains("\"isError\":true"), "{}", lines[2]);
+    assert!(lines[2].contains("cargo install"), "{}", lines[2]);
+    // check_svg：svgvet 未装 → 错误里给安装提示，不假装检查过
+    assert!(lines[3].contains("\"isError\":true"), "{}", lines[3]);
+    assert!(lines[3].contains("svgvet"), "{}", lines[3]);
+}

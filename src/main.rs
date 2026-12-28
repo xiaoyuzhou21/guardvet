@@ -1,0 +1,1534 @@
+//! vetkit — vet 系工具统一入口（聚合层）
+//!
+//! 一个二进制、一个 MCP 服务器、一个路由 Skill，把已安装的 vet 系工具
+//! 聚合到同一组子命令下。vetkit 本身不内嵌任何检查逻辑：它只做路由，
+//! 把参数原样转发给对应的独立工具并透传退出码。工具没装时，给出中文
+//! 一键安装命令，而不是假装能跑。
+//!
+//! vetkit is an aggregation layer only: it routes subcommands to the
+//! independently installed vet tools and passes through their exit codes.
+//! It embeds no checking logic of its own.
+
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// ---------------------------------------------------------------- 语言 lang
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lang {
+    Zh,
+    En,
+}
+
+impl Lang {
+    fn code(self) -> &'static str {
+        match self {
+            Lang::Zh => "zh",
+            Lang::En => "en",
+        }
+    }
+    /// pick(zh, en)
+    fn t<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Lang::Zh => zh,
+            Lang::En => en,
+        }
+    }
+}
+
+/// 从参数里抽出 vetkit 自己的 --lang zh|en（任意位置），其余原样保留。
+/// 中文是默认语言。返回 Err(()) 表示 --lang 值不合法。
+fn extract_lang(args: &[String]) -> Result<(Lang, Vec<String>), ()> {
+    let mut lang = Lang::Zh;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--lang" {
+            let v = args.get(i + 1).ok_or(())?;
+            lang = parse_lang(v)?;
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--lang=") {
+            lang = parse_lang(v)?;
+            i += 1;
+        } else {
+            rest.push(a.clone());
+            i += 1;
+        }
+    }
+    Ok((lang, rest))
+}
+
+fn parse_lang(v: &str) -> Result<Lang, ()> {
+    match v {
+        "zh" | "zh-CN" | "cn" => Ok(Lang::Zh),
+        "en" | "en-US" => Ok(Lang::En),
+        _ => Err(()),
+    }
+}
+
+// ------------------------------------------------------------ 工具注册表 tools
+
+struct Tool {
+    /// 二进制名（PATH 上查找的名字）
+    bin: &'static str,
+    /// GitHub 仓（owner/repo）
+    repo: &'static str,
+    /// crates.io 包名（None = 不在 crates 上）
+    krate: Option<&'static str>,
+    /// 仓里是否有 install.sh 一键脚本
+    install_sh: bool,
+    /// 该工具是否接受 --lang zh|en（接受才转发，避免未知参数报错）
+    lang_forward: bool,
+    desc_zh: &'static str,
+    desc_en: &'static str,
+}
+
+const TOOLS: &[Tool] = &[
+    Tool {
+        bin: "unpackvet",
+        repo: "xiaoyuzhou21/unpackvet",
+        krate: Some("unpackvet"),
+        install_sh: true,
+        lang_forward: true,
+        desc_zh: "解压前体检 ZIP/TAR/gzip：穿越、链接逃逸、压缩炸弹、乱码",
+        desc_en: "Vet ZIP/TAR/gzip before extraction: traversal, link escape, bombs, mojibake",
+    },
+    Tool {
+        bin: "sendvet",
+        repo: "xiaoyuzhou21/sendvet",
+        krate: Some("sendvet"),
+        install_sh: true,
+        lang_forward: true,
+        desc_zh: "发 Office 文件前查隐藏表/修订/批注等泄漏，只报不改",
+        desc_en: "Check Office files for hidden sheets/revisions/comments before sending",
+    },
+    Tool {
+        bin: "svgvet",
+        repo: "xiaoyuzhou21/svgvet",
+        krate: Some("svgvet"),
+        install_sh: true,
+        lang_forward: false,
+        desc_zh: "AI 生成 SVG 入库前安全+质量双轴审查，只报不改",
+        desc_en: "Security + quality vetting for AI-generated SVG, report-only",
+    },
+    Tool {
+        bin: "mojivet",
+        repo: "xiaoyuzhou21/mojivet",
+        krate: Some("mojivet"),
+        install_sh: true,
+        lang_forward: false,
+        desc_zh: "中文 CSV 进 Excel 前查 GBK 乱码/长数字/公式注入，可修复",
+        desc_en: "Chinese CSV mojibake / long-number / formula-injection check and fix",
+    },
+    Tool {
+        bin: "allowvet",
+        repo: "xiaoyuzhou21/allowvet",
+        krate: Some("allowvet"),
+        install_sh: true,
+        lang_forward: true,
+        desc_zh: "拿危险命令语料模拟三家 agent 放行规则，找白名单静默放行",
+        desc_en: "Simulate agent allowlist rules against a dangerous-command corpus",
+    },
+    Tool {
+        bin: "ingestvet",
+        repo: "xiaoyuzhou21/ingestvet",
+        krate: Some("ingestvet"),
+        install_sh: false,
+        lang_forward: false,
+        desc_zh: "文件喂 agent 前确定性打包 JSONL + 回执对账",
+        desc_en: "Deterministic pack + receipt before feeding files to an agent",
+    },
+    Tool {
+        bin: "receiptvet",
+        repo: "xiaoyuzhou21/receiptvet",
+        krate: Some("receiptvet"),
+        install_sh: true,
+        lang_forward: true,
+        desc_zh: "确定性回执账本 receipt/1 + 污点授权 taint/1",
+        desc_en: "Deterministic receipt ledger (receipt/1) + taint authorization (taint/1)",
+    },
+    Tool {
+        bin: "probevet",
+        repo: "xiaoyuzhou21/probevet",
+        krate: Some("probevet"),
+        install_sh: true,
+        lang_forward: true,
+        desc_zh: "有界并行跑外部命令：超时/进程组 kill/输出上限/预算",
+        desc_en: "Bounded parallel command runner: timeouts, output caps, budgets",
+    },
+    Tool {
+        bin: "ctxscrub",
+        repo: "xiaoyuzhou21/ctxscrub",
+        krate: Some("ctxscrub"),
+        install_sh: true,
+        lang_forward: true,
+        desc_zh: "上下文治理：provenance 打标、写入闸门、可撤销哈希账本",
+        desc_en: "Context governance: provenance tags, write gates, revocable hash ledger",
+    },
+    Tool {
+        bin: "dioramafit",
+        repo: "xiaoyuzhou21/dioramafit",
+        krate: Some("dioramafit"),
+        install_sh: true,
+        lang_forward: true,
+        desc_zh: "一颗种子生成微缩岛屿 GLB + 等距预览 + JSON 清单",
+        desc_en: "Seeded miniature island dioramas: GLB + isometric preview + manifest",
+    },
+    Tool {
+        bin: "routeposter",
+        repo: "xiaoyuzhou21/routeposter",
+        krate: Some("routeposter"),
+        install_sh: false,
+        lang_forward: false,
+        desc_zh: "GPX 轨迹生成 1080×1920 竖屏动画 SVG 海报",
+        desc_en: "GPX track to a 1080x1920 vertical animated SVG route poster",
+    },
+];
+
+fn tool(bin: &str) -> &'static Tool {
+    TOOLS
+        .iter()
+        .find(|t| t.bin == bin)
+        .expect("registered tool")
+}
+
+/// 给缺失工具的一键安装命令（按可用渠道诚实列出）。
+fn install_hint(t: &Tool, lang: Lang) -> String {
+    let mut s = String::new();
+    s.push_str(lang.t(
+        &format!(
+            "未找到工具 `{}`（{}）。\nvetkit 是聚合入口，不内嵌该工具；请先安装它，任选一种方式：\n",
+            t.bin, t.desc_zh
+        ),
+        &format!(
+            "Tool `{}` not found ({}).\nvetkit is an aggregation entry point and does not embed it; install it first, any one way:\n",
+            t.bin, t.desc_en
+        ),
+    ));
+    if t.install_sh {
+        s.push_str(&format!(
+            "  curl -fsSL https://raw.githubusercontent.com/{}/main/install.sh | sh\n",
+            t.repo
+        ));
+    }
+    if let Some(k) = t.krate {
+        s.push_str(&format!("  cargo install {}\n", k));
+    }
+    s.push_str(&format!(
+        "  {}\n",
+        lang.t(
+            &format!(
+                "或到 https://github.com/{}/releases 下载预编译包放进 PATH。",
+                t.repo
+            ),
+            &format!(
+                "or download a prebuilt binary from https://github.com/{}/releases and put it on PATH.",
+                t.repo
+            ),
+        )
+    ));
+    s.push_str(lang.t(
+        "装好后跑 `vetkit doctor` 复查全部工具状态。",
+        "Then run `vetkit doctor` to re-check every tool.",
+    ));
+    s
+}
+
+// ---------------------------------------------------------- 查找二进制 locate
+
+/// 在 PATH 以及常见安装目录（~/.local/bin、~/.cargo/bin）里找二进制。
+fn locate(bin: &str) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path) = env::var_os("PATH") {
+        dirs.extend(env::split_paths(&path));
+    }
+    if let Some(home) = home_dir() {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+    }
+    for dir in dirs {
+        for cand in candidates(&dir, bin) {
+            if is_executable(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn candidates(dir: &Path, bin: &str) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let exts = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string());
+        let mut v = vec![dir.join(bin)];
+        for e in exts.split(';').filter(|e| !e.is_empty()) {
+            v.push(dir.join(format!("{}{}", bin, e.to_lowercase())));
+            v.push(dir.join(format!("{}{}", bin, e.to_uppercase())));
+        }
+        v
+    } else {
+        vec![dir.join(bin)]
+    }
+}
+
+fn is_executable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+}
+
+// ---------------------------------------------------------------- 路由 route
+
+/// 一次转发调用：目标工具 + 前缀参数 + 用户参数。
+#[derive(Debug, PartialEq)]
+struct Invocation {
+    bin: &'static str,
+    argv: Vec<String>,
+}
+
+fn inv(bin: &'static str, prefix: &[&str], rest: &[String]) -> Invocation {
+    let mut argv: Vec<String> = prefix.iter().map(|s| s.to_string()).collect();
+    argv.extend(rest.iter().cloned());
+    Invocation { bin, argv }
+}
+
+/// 把 vetkit 子命令映射到目标工具调用。Err(()) = 用法错误（调用方打印帮助）。
+fn route(args: &[String]) -> Result<Invocation, ()> {
+    let (cmd, rest) = args.split_first().ok_or(())?;
+    match cmd.as_str() {
+        "check" => {
+            let (what, rest) = rest.split_first().ok_or(())?;
+            match what.as_str() {
+                "archive" => Ok(inv("unpackvet", &["check"], rest)),
+                "office" => Ok(inv("sendvet", &["check"], rest)),
+                "svg" => Ok(inv("svgvet", &["check"], rest)),
+                "csv" => {
+                    // --fix 是 vetkit 侧的开关：转到 mojivet fix（需 --out）。
+                    if rest.iter().any(|a| a == "--fix") {
+                        let rest: Vec<String> =
+                            rest.iter().filter(|a| *a != "--fix").cloned().collect();
+                        Ok(inv("mojivet", &["fix"], &rest))
+                    } else {
+                        Ok(inv("mojivet", &["check"], rest))
+                    }
+                }
+                _ => Err(()),
+            }
+        }
+        "audit" => {
+            let (what, rest) = rest.split_first().ok_or(())?;
+            match what.as_str() {
+                "allow" => {
+                    // allowvet corpus 直接透传，其余默认 scan。
+                    if rest.first().map(|s| s.as_str()) == Some("corpus") {
+                        Ok(inv("allowvet", &[], rest))
+                    } else {
+                        Ok(inv("allowvet", &["scan"], rest))
+                    }
+                }
+                _ => Err(()),
+            }
+        }
+        "ingest" => Ok(inv("ingestvet", &[], rest)),
+        "receipt" => Ok(inv("receiptvet", &[], rest)),
+        "probe" => Ok(inv("probevet", &[], rest)),
+        "ctx" => Ok(inv("ctxscrub", &[], rest)),
+        "make" => {
+            let (what, rest) = rest.split_first().ok_or(())?;
+            match what.as_str() {
+                "diorama" => Ok(inv("dioramafit", &[], rest)),
+                "poster" => Ok(inv("routeposter", &[], rest)),
+                _ => Err(()),
+            }
+        }
+        _ => Err(()),
+    }
+}
+
+// ---------------------------------------------------------------- 执行 exec
+
+/// 转发执行：继承 stdio，透传退出码。工具缺失 → 安装提示 + 127。
+fn exec_invocation(iv: &Invocation, lang: Lang) -> i32 {
+    let t = tool(iv.bin);
+    let Some(path) = locate(iv.bin) else {
+        eprintln!("{}", install_hint(t, lang));
+        return 127;
+    };
+    let mut argv = iv.argv.clone();
+    if t.lang_forward {
+        argv.push("--lang".to_string());
+        argv.push(lang.code().to_string());
+    }
+    match Command::new(&path).args(&argv).status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!(
+                "{}",
+                lang.t(
+                    &format!("无法启动 {}（{}）：{}", iv.bin, path.display(), e),
+                    &format!("Failed to start {} ({}): {}", iv.bin, path.display(), e),
+                )
+            );
+            127
+        }
+    }
+}
+
+/// coursevet 是 Skill（零依赖 Python 脚本），不是二进制：
+/// 依次找 PATH 上的 coursevet、常见 skills 目录里的 scripts/coursevet.py。
+fn course_script() -> Option<PathBuf> {
+    if let Some(p) = locate("coursevet") {
+        return Some(p);
+    }
+    let home = home_dir()?;
+    for base in [
+        home.join(".claude").join("skills"),
+        home.join(".cursor").join("skills"),
+        home.join(".codex").join("skills"),
+        home.join(".config").join("skills"),
+    ] {
+        let p = base.join("coursevet").join("scripts").join("coursevet.py");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(dir) = env::var("COURSEVET_SKILLS_DIR") {
+        let p = PathBuf::from(dir)
+            .join("coursevet")
+            .join("scripts")
+            .join("coursevet.py");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn exec_course(rest: &[String], lang: Lang) -> i32 {
+    match course_script() {
+        Some(p) if p.extension().map(|e| e == "py").unwrap_or(false) => {
+            let py = locate("python3").or_else(|| locate("python"));
+            match py {
+                Some(py) => match Command::new(&py).arg(&p).args(rest).status() {
+                    Ok(s) => s.code().unwrap_or(1),
+                    Err(e) => {
+                        eprintln!("coursevet: {}", e);
+                        127
+                    }
+                },
+                None => {
+                    eprintln!(
+                        "{}",
+                        lang.t(
+                            "coursevet 脚本需要 Python 3.9+，但 PATH 上没找到 python3。",
+                            "The coursevet script needs Python 3.9+, but python3 was not found on PATH.",
+                        )
+                    );
+                    127
+                }
+            }
+        }
+        Some(p) => match Command::new(&p).args(rest).status() {
+            Ok(s) => s.code().unwrap_or(1),
+            Err(e) => {
+                eprintln!("coursevet: {}", e);
+                127
+            }
+        },
+        None => {
+            eprintln!(
+                "{}",
+                lang.t(
+                    "未找到 coursevet（航向体检 Skill：治上下文污染/钻牛角尖/假成功）。\n它以 Skill 形式分发，不是二进制；一键安装（装进 agent 的 skills 目录）：\n  curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh\n装好后 `vetkit course stoploss|gate|scan|init ...` 会自动找到它。\n规程本体见 https://github.com/xiaoyuzhou21/coursevet",
+                    "coursevet not found (course-check Skill against context pollution / rabbit-holing / false success).\nIt ships as a Skill, not a binary; one-line install into your agent's skills dir:\n  curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh\nAfter that, `vetkit course stoploss|gate|scan|init ...` finds it automatically.\nSee https://github.com/xiaoyuzhou21/coursevet",
+                )
+            );
+            127
+        }
+    }
+}
+
+/// image 组是网页工具（metamop / dragpic-studio），没有 CLI：
+/// 诚实给出入口，不假装能在终端里跑。
+fn image_guide(what: Option<&str>, lang: Lang) -> i32 {
+    let meta = lang.t(
+        "image meta — 发照片前查 GPS/设备等元数据泄漏（metamop，网页版，本地处理不上传）\n  在线/下载：https://github.com/xiaoyuzhou21/metamop\n  它是单页网页工具，没有 CLI；把照片拖进页面即可，三档清除后会复检。",
+        "image meta — check photos for GPS/device metadata leaks before sending (metamop, web app, local-only)\n  Get it: https://github.com/xiaoyuzhou21/metamop\n  It is a single-page web tool with no CLI; drop photos into the page.",
+    );
+    let batch = lang.t(
+        "image batch — 批量图片转格式/改尺寸/压缩/水印（dragpic-studio，网页版，本地处理不上传）\n  在线/离线单文件版：https://github.com/xiaoyuzhou21/dragpic-studio/releases\n  它是浏览器工具（ImageMagick WASM），没有 CLI；下载离线版双击 HTML 即可用。",
+        "image batch — batch convert/resize/compress/watermark images (dragpic-studio, web app, local-only)\n  Get it: https://github.com/xiaoyuzhou21/dragpic-studio/releases\n  It is a browser tool (ImageMagick WASM) with no CLI; the offline single-file build opens by double-click.",
+    );
+    match what {
+        Some("meta") => println!("{}", meta),
+        Some("batch") => println!("{}", batch),
+        None => println!("{}\n\n{}", meta, batch),
+        Some(other) => {
+            eprintln!(
+                "{}",
+                lang.t(
+                    &format!(
+                        "未知子命令 `image {}`，可用：image meta | image batch",
+                        other
+                    ),
+                    &format!(
+                        "Unknown subcommand `image {}`, use: image meta | image batch",
+                        other
+                    ),
+                )
+            );
+            return 2;
+        }
+    }
+    0
+}
+
+// -------------------------------------------------------------- doctor 体检
+
+struct DoctorRow {
+    name: &'static str,
+    kind: &'static str, // "cli" | "skill" | "web"
+    found: bool,
+    path: Option<String>,
+    version: Option<String>,
+    hint: Option<String>,
+}
+
+fn probe_version(path: &Path) -> Option<String> {
+    let out = Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next()?.trim().to_string();
+    if line.is_empty() {
+        None
+    } else {
+        Some(line)
+    }
+}
+
+fn doctor_rows(lang: Lang) -> Vec<DoctorRow> {
+    let mut rows = Vec::new();
+    for t in TOOLS {
+        match locate(t.bin) {
+            Some(p) => rows.push(DoctorRow {
+                name: t.bin,
+                kind: "cli",
+                found: true,
+                version: probe_version(&p),
+                path: Some(p.display().to_string()),
+                hint: None,
+            }),
+            None => rows.push(DoctorRow {
+                name: t.bin,
+                kind: "cli",
+                found: false,
+                path: None,
+                version: None,
+                hint: Some(install_hint(t, lang)),
+            }),
+        }
+    }
+    match course_script() {
+        Some(p) => rows.push(DoctorRow {
+            name: "coursevet",
+            kind: "skill",
+            found: true,
+            path: Some(p.display().to_string()),
+            version: None,
+            hint: None,
+        }),
+        None => rows.push(DoctorRow {
+            name: "coursevet",
+            kind: "skill",
+            found: false,
+            path: None,
+            version: None,
+            hint: Some(
+                "curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh"
+                    .to_string(),
+            ),
+        }),
+    }
+    for (name, url) in [
+        ("metamop", "https://github.com/xiaoyuzhou21/metamop"),
+        (
+            "dragpic-studio",
+            "https://github.com/xiaoyuzhou21/dragpic-studio/releases",
+        ),
+    ] {
+        rows.push(DoctorRow {
+            name,
+            kind: "web",
+            found: true,
+            path: Some(url.to_string()),
+            version: None,
+            hint: None,
+        });
+    }
+    rows
+}
+
+fn doctor(lang: Lang, json: bool) -> i32 {
+    let rows = doctor_rows(lang);
+    let missing = rows.iter().filter(|r| !r.found).count();
+    if json {
+        let mut s = String::from("{\"tool\":\"vetkit\",\"version\":\"");
+        s.push_str(VERSION);
+        s.push_str("\",\"tools\":[");
+        for (i, r) in rows.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str(&format!(
+                "{{\"name\":\"{}\",\"kind\":\"{}\",\"found\":{},\"path\":{},\"version\":{},\"install_hint\":{}}}",
+                r.name,
+                r.kind,
+                r.found,
+                json_opt_str(r.path.as_deref()),
+                json_opt_str(r.version.as_deref()),
+                json_opt_str(r.hint.as_deref()),
+            ));
+        }
+        s.push_str(&format!("],\"missing\":{}}}", missing));
+        println!("{}", s);
+    } else {
+        println!(
+            "{}",
+            lang.t(
+                &format!(
+                    "vetkit {} · 工具安装状态（聚合入口，不内嵌各工具）",
+                    VERSION
+                ),
+                &format!(
+                    "vetkit {} · tool installation status (aggregation entry, tools not embedded)",
+                    VERSION
+                ),
+            )
+        );
+        for r in &rows {
+            if r.found {
+                let ver = r.version.as_deref().unwrap_or("");
+                println!(
+                    "  [ok]   {:<15} {:<6} {} {}",
+                    r.name,
+                    r.kind,
+                    r.path.as_deref().unwrap_or(""),
+                    ver
+                );
+            } else {
+                println!(
+                    "  [{}] {:<15} {:<6} {}",
+                    lang.t("缺失", "miss"),
+                    r.name,
+                    r.kind,
+                    lang.t("未安装，安装命令见下", "not installed, see below")
+                );
+            }
+        }
+        if missing > 0 {
+            println!();
+            for r in rows.iter().filter(|r| !r.found) {
+                if let Some(h) = &r.hint {
+                    println!("--- {}\n{}", r.name, h);
+                }
+            }
+        } else {
+            println!(
+                "{}",
+                lang.t(
+                    "全部工具就绪。`vetkit --help` 看子命令表。",
+                    "All tools ready. See `vetkit --help` for the subcommand table.",
+                )
+            );
+        }
+    }
+    if missing == 0 {
+        0
+    } else {
+        1
+    }
+}
+
+fn json_opt_str(v: Option<&str>) -> String {
+    match v {
+        Some(s) => format!("\"{}\"", json_escape(s)),
+        None => "null".to_string(),
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------- 极简 JSON 解析
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    /// 序列化回 JSON（用于回显 id 等）。
+    fn dump(&self) -> String {
+        match self {
+            Json::Null => "null".to_string(),
+            Json::Bool(b) => b.to_string(),
+            Json::Num(n) => {
+                if n.fract() == 0.0 && n.abs() < 9e15 {
+                    format!("{}", *n as i64)
+                } else {
+                    format!("{}", n)
+                }
+            }
+            Json::Str(s) => format!("\"{}\"", json_escape(s)),
+            Json::Arr(items) => format!(
+                "[{}]",
+                items.iter().map(|i| i.dump()).collect::<Vec<_>>().join(",")
+            ),
+            Json::Obj(pairs) => format!(
+                "{{{}}}",
+                pairs
+                    .iter()
+                    .map(|(k, v)| format!("\"{}\":{}", json_escape(k), v.dump()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+}
+
+struct Parser<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+            self.i += 1;
+        }
+    }
+    fn peek(&mut self) -> Option<u8> {
+        self.ws();
+        self.b.get(self.i).copied()
+    }
+    fn value(&mut self) -> Option<Json> {
+        match self.peek()? {
+            b'{' => {
+                self.i += 1;
+                let mut pairs = Vec::new();
+                if self.peek() == Some(b'}') {
+                    self.i += 1;
+                    return Some(Json::Obj(pairs));
+                }
+                loop {
+                    let key = match self.value()? {
+                        Json::Str(s) => s,
+                        _ => return None,
+                    };
+                    if self.peek() != Some(b':') {
+                        return None;
+                    }
+                    self.i += 1;
+                    let val = self.value()?;
+                    pairs.push((key, val));
+                    match self.peek()? {
+                        b',' => self.i += 1,
+                        b'}' => {
+                            self.i += 1;
+                            return Some(Json::Obj(pairs));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b'[' => {
+                self.i += 1;
+                let mut items = Vec::new();
+                if self.peek() == Some(b']') {
+                    self.i += 1;
+                    return Some(Json::Arr(items));
+                }
+                loop {
+                    items.push(self.value()?);
+                    match self.peek()? {
+                        b',' => self.i += 1,
+                        b']' => {
+                            self.i += 1;
+                            return Some(Json::Arr(items));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b'"' => self.string().map(Json::Str),
+            b't' => self.lit("true").map(|_| Json::Bool(true)),
+            b'f' => self.lit("false").map(|_| Json::Bool(false)),
+            b'n' => self.lit("null").map(|_| Json::Null),
+            _ => self.number(),
+        }
+    }
+    fn lit(&mut self, s: &str) -> Option<()> {
+        if self.b[self.i..].starts_with(s.as_bytes()) {
+            self.i += s.len();
+            Some(())
+        } else {
+            None
+        }
+    }
+    fn number(&mut self) -> Option<Json> {
+        let start = self.i;
+        while self.i < self.b.len()
+            && matches!(
+                self.b[self.i],
+                b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'
+            )
+        {
+            self.i += 1;
+        }
+        std::str::from_utf8(&self.b[start..self.i])
+            .ok()?
+            .parse::<f64>()
+            .ok()
+            .map(Json::Num)
+    }
+    fn string(&mut self) -> Option<String> {
+        if self.b.get(self.i) != Some(&b'"') {
+            return None;
+        }
+        self.i += 1;
+        let mut out = String::new();
+        loop {
+            let c = *self.b.get(self.i)?;
+            self.i += 1;
+            match c {
+                b'"' => return Some(out),
+                b'\\' => {
+                    let e = *self.b.get(self.i)?;
+                    self.i += 1;
+                    match e {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = std::str::from_utf8(self.b.get(self.i..self.i + 4)?).ok()?;
+                            let mut cp = u32::from_str_radix(hex, 16).ok()?;
+                            self.i += 4;
+                            // 代理对
+                            if (0xD800..0xDC00).contains(&cp)
+                                && self.b.get(self.i..self.i + 2) == Some(b"\\u".as_slice())
+                            {
+                                let hex2 = std::str::from_utf8(self.b.get(self.i + 2..self.i + 6)?)
+                                    .ok()?;
+                                if let Ok(lo) = u32::from_str_radix(hex2, 16) {
+                                    if (0xDC00..0xE000).contains(&lo) {
+                                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                                        self.i += 6;
+                                    }
+                                }
+                            }
+                            out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => {
+                    // UTF-8 多字节：把整个字符收进来
+                    let start = self.i - 1;
+                    let mut end = self.i;
+                    while end < self.b.len() && (self.b[end] & 0xC0) == 0x80 {
+                        end += 1;
+                    }
+                    out.push_str(std::str::from_utf8(&self.b[start..end]).ok()?);
+                    self.i = end;
+                }
+            }
+        }
+    }
+}
+
+fn parse_json(s: &str) -> Option<Json> {
+    let mut p = Parser {
+        b: s.as_bytes(),
+        i: 0,
+    };
+    let v = p.value()?;
+    p.ws();
+    if p.i == p.b.len() {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------- MCP 服务器
+
+struct McpTool {
+    name: &'static str,
+    desc_zh: &'static str,
+    desc_en: &'static str,
+    /// 对应的 vetkit 子命令前缀（route 的输入）
+    prefix: &'static [&'static str],
+    /// 是否接受 file 参数（check 类）
+    file_arg: bool,
+}
+
+const MCP_TOOLS: &[McpTool] = &[
+    McpTool { name: "check_archive", prefix: &["check", "archive"], file_arg: true,
+        desc_zh: "解压前体检压缩包（unpackvet check）：穿越/链接逃逸/压缩炸弹/乱码，只报不解压。参数 file=路径，或 args 数组原样传给 unpackvet check（如 [\"--json\"]）。",
+        desc_en: "Vet an archive before extraction (unpackvet check). Args: file=path, or args array passed to `unpackvet check`." },
+    McpTool { name: "check_office", prefix: &["check", "office"], file_arg: true,
+        desc_zh: "发 Office 文件前查泄漏（sendvet check）：隐藏表/修订/批注等，只报不改。参数 file=路径，或 args 数组（如 [\"--json\"]）。",
+        desc_en: "Check an Office file for leaks before sending (sendvet check). Args: file=path, or args array." },
+    McpTool { name: "check_svg", prefix: &["check", "svg"], file_arg: true,
+        desc_zh: "AI 生成 SVG 入库前双轴审查（svgvet check），只报不改。参数 file=路径，或 args 数组（如 [\"--json\"]）。",
+        desc_en: "Vet AI-generated SVG (svgvet check), report-only. Args: file=path, or args array." },
+    McpTool { name: "check_csv", prefix: &["check", "csv"], file_arg: true,
+        desc_zh: "中文 CSV 乱码/长数字/公式注入检查（mojivet check）；args 里加 \"--fix\" 且给 --out 则修复写新文件。参数 file=路径，或 args 数组。",
+        desc_en: "Chinese CSV mojibake/long-number/formula check (mojivet check); add \"--fix\" plus --out in args to write a fixed file. Args: file=path, or args array." },
+    McpTool { name: "audit_allow", prefix: &["audit", "allow"], file_arg: false,
+        desc_zh: "审计 agent 放行白名单（allowvet scan）：危险命令语料模拟三家规则。args 数组，如 [\"--json\"] 或 [\"路径\",\"--json\"]；[\"corpus\"] 看语料。",
+        desc_en: "Audit agent allowlists (allowvet scan). args array, e.g. [\"--json\"] or [\"corpus\"]." },
+    McpTool { name: "ingest", prefix: &["ingest"], file_arg: false,
+        desc_zh: "文件喂 agent 前打包+回执（ingestvet）。args 数组，如 [\"pack\",\"in.xlsx\",\"--out\",\"bundle\"] / [\"verify\",\"bundle\",\"--json\"] / [\"check\",\"in.csv\",\"--json\"]。",
+        desc_en: "Pack + receipt before feeding files to an agent (ingestvet). args array, e.g. [\"pack\",...] / [\"verify\",...]." },
+    McpTool { name: "receipt", prefix: &["receipt"], file_arg: false,
+        desc_zh: "确定性回执账本+污点授权（receiptvet）。args 数组，如 [\"seal\",\"draft.json\"] / [\"verify\",\"receipt.json\"] / [\"authorize\",\"call.json\"]。",
+        desc_en: "Deterministic receipt ledger + taint authorization (receiptvet). args array, e.g. [\"seal\",...] / [\"verify\",...]." },
+    McpTool { name: "probe", prefix: &["probe"], file_arg: false,
+        desc_zh: "有界并行跑外部命令（probevet）。args 数组，如 [\"run\",\"--\",\"git\",\"--version\"] / [\"batch\",\"spec.jsonl\"] / [\"doctor\",\"--json\"]。",
+        desc_en: "Bounded parallel command runner (probevet). args array, e.g. [\"run\",\"--\",...] / [\"doctor\"]." },
+    McpTool { name: "ctx", prefix: &["ctx"], file_arg: false,
+        desc_zh: "上下文治理账本（ctxscrub）。args 数组，如 [\"query\",\"--json\"] / [\"scan\"] / [\"verify\"] / [\"assert\",...]。",
+        desc_en: "Context governance ledger (ctxscrub). args array, e.g. [\"query\"] / [\"scan\"] / [\"verify\"]." },
+    McpTool { name: "course", prefix: &["course"], file_arg: false,
+        desc_zh: "航向体检（coursevet Skill 脚本）：止损/交付闸门/污染扫描。args 数组，如 [\"stoploss\",...] / [\"gate\",...]。",
+        desc_en: "Course check (coursevet Skill script): stoploss/gate/scan. args array." },
+    McpTool { name: "make_diorama", prefix: &["make", "diorama"], file_arg: false,
+        desc_zh: "种子生成微缩岛屿 GLB+预览（dioramafit）。args 数组，如 [\"--seed\",\"7\",\"--json\"] / [\"themes\"]。",
+        desc_en: "Seeded miniature island diorama (dioramafit). args array, e.g. [\"--seed\",\"7\"]." },
+    McpTool { name: "make_poster", prefix: &["make", "poster"], file_arg: false,
+        desc_zh: "GPX 生成竖屏动画 SVG 海报（routeposter）。args 数组，如 [\"track.gpx\",\"--json\"] / [\"themes\"]。",
+        desc_en: "GPX to vertical animated SVG poster (routeposter). args array, e.g. [\"track.gpx\"]." },
+    McpTool { name: "doctor", prefix: &["doctor"], file_arg: false,
+        desc_zh: "查全部 vet 工具的安装状态与版本，缺失的给出安装命令。无参数。",
+        desc_en: "Report installation status of every vet tool, with install commands for missing ones. No args." },
+    McpTool { name: "image_guide", prefix: &["image"], file_arg: false,
+        desc_zh: "图像组入口说明：metamop（照片元数据泄漏）/ dragpic-studio（批量图片处理）是网页工具、无 CLI，返回获取地址。args 可选 [\"meta\"] 或 [\"batch\"]。",
+        desc_en: "Image tools guide: metamop / dragpic-studio are web tools with no CLI; returns where to get them. Optional args [\"meta\"] or [\"batch\"]." },
+];
+
+fn mcp_tools_list(lang: Lang) -> String {
+    let mut s = String::from("{\"tools\":[");
+    for (i, t) in MCP_TOOLS.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let file_prop = if t.file_arg {
+            "\"file\":{\"type\":\"string\",\"description\":\"file path\"},"
+        } else {
+            ""
+        };
+        s.push_str(&format!(
+            "{{\"name\":\"{}\",\"description\":\"{}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{} \"args\":{{\"type\":\"array\",\"items\":{{\"type\":\"string\"}},\"description\":\"extra arguments passed through verbatim\"}}}}}}}}",
+            t.name,
+            json_escape(lang.t(t.desc_zh, t.desc_en)),
+            file_prop
+        ));
+    }
+    s.push_str("]}");
+    s
+}
+
+/// MCP 调用一个工具：捕获输出，返回 (文本, is_error)。
+fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
+    let Some(t) = MCP_TOOLS.iter().find(|t| t.name == name) else {
+        return (
+            lang.t(
+                &format!("未知工具 `{}`", name),
+                &format!("Unknown tool `{}`", name),
+            )
+            .to_string(),
+            true,
+        );
+    };
+    let arguments = params.and_then(|p| p.get("arguments"));
+    let mut extra: Vec<String> = Vec::new();
+    if let Some(a) = arguments {
+        if t.file_arg {
+            if let Some(f) = a.get("file").and_then(|v| v.as_str()) {
+                extra.push(f.to_string());
+            }
+        }
+        if let Some(Json::Arr(items)) = a.get("args") {
+            for it in items {
+                if let Some(s) = it.as_str() {
+                    extra.push(s.to_string());
+                }
+            }
+        }
+    }
+    // doctor / image / course 不走 route（内部或特殊处理），捕获其文本输出。
+    match name {
+        "doctor" => {
+            let rows = doctor_rows(lang);
+            let missing = rows.iter().filter(|r| !r.found).count();
+            let mut text = String::new();
+            for r in &rows {
+                text.push_str(&format!(
+                    "{} {} {}\n",
+                    if r.found { "[ok]" } else { "[missing]" },
+                    r.name,
+                    r.path.as_deref().unwrap_or("")
+                ));
+                if let Some(h) = &r.hint {
+                    text.push_str(h);
+                    text.push('\n');
+                }
+            }
+            return (text, missing > 0);
+        }
+        "image_guide" => {
+            // 复用 CLI 文案：直接拼两段说明
+            let mut buf = Vec::new();
+            let _ = writeln!(buf, "metamop: https://github.com/xiaoyuzhou21/metamop");
+            let _ = writeln!(
+                buf,
+                "dragpic-studio: https://github.com/xiaoyuzhou21/dragpic-studio/releases"
+            );
+            let _ = writeln!(
+                buf,
+                "{}",
+                lang.t(
+                    "两者都是本地处理的网页工具，没有 CLI；vetkit 不假装能在终端里跑它们。",
+                    "Both are local-only web tools with no CLI; vetkit does not pretend to run them in a terminal."
+                )
+            );
+            return (String::from_utf8_lossy(&buf).into_owned(), false);
+        }
+        "course" => {
+            return match course_script() {
+                Some(p) => {
+                    let (prog, mut argv): (PathBuf, Vec<String>) =
+                        if p.extension().map(|e| e == "py").unwrap_or(false) {
+                            match locate("python3").or_else(|| locate("python")) {
+                                Some(py) => (py, vec![p.display().to_string()]),
+                                None => {
+                                    return (
+                                        "python3 not found on PATH".to_string(),
+                                        true,
+                                    )
+                                }
+                            }
+                        } else {
+                            (p, Vec::new())
+                        };
+                    argv.extend(extra);
+                    run_capture(&prog, &argv, lang)
+                }
+                None => (
+                    lang.t(
+                        "未找到 coursevet Skill。安装：curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh",
+                        "coursevet Skill not found. Install: curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh",
+                    )
+                    .to_string(),
+                    true,
+                ),
+            };
+        }
+        _ => {}
+    }
+    let mut full: Vec<String> = t.prefix.iter().map(|s| s.to_string()).collect();
+    full.extend(extra);
+    let iv = match route(&full) {
+        Ok(iv) => iv,
+        Err(()) => return ("internal routing error".to_string(), true),
+    };
+    let tool_info = tool(iv.bin);
+    let Some(path) = locate(iv.bin) else {
+        return (install_hint(tool_info, lang), true);
+    };
+    let mut argv = iv.argv.clone();
+    if tool_info.lang_forward {
+        argv.push("--lang".to_string());
+        argv.push(lang.code().to_string());
+    }
+    run_capture(&path, &argv, lang)
+}
+
+fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
+    match Command::new(prog).args(argv).stdin(Stdio::null()).output() {
+        Ok(out) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let err = String::from_utf8_lossy(&out.stderr);
+            if !err.trim().is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&err);
+            }
+            let code = out.status.code().unwrap_or(1);
+            if text.len() > 200_000 {
+                text.truncate(200_000);
+                text.push_str(lang.t("\n…（输出过长，已截断）", "\n...(output truncated)"));
+            }
+            text.push_str(&format!("\n[exit {}]", code));
+            (text, code != 0)
+        }
+        Err(e) => (format!("{}: {}", prog.display(), e), true),
+    }
+}
+
+fn rpc_result(id: &Json, result_json: &str) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
+        id.dump(),
+        result_json
+    )
+}
+
+fn rpc_error(id: &Json, code: i64, message: &str) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":{},\"message\":\"{}\"}}}}",
+        id.dump(),
+        code,
+        json_escape(message)
+    )
+}
+
+/// MCP stdio 服务器：逐行 JSON-RPC。聚合全部子命令为工具。
+fn mcp_server(lang: Lang) -> i32 {
+    let stdin = io::stdin();
+    let mut out = io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(req) = parse_json(line) else {
+            let _ = writeln!(out, "{}", rpc_error(&Json::Null, -32700, "parse error"));
+            let _ = out.flush();
+            continue;
+        };
+        let id = req.get("id").cloned().unwrap_or(Json::Null);
+        let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        let response: Option<String> = match method {
+            "initialize" => {
+                let proto = req
+                    .get("params")
+                    .and_then(|p| p.get("protocolVersion"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("2024-11-05");
+                Some(rpc_result(
+                    &id,
+                    &format!(
+                        "{{\"protocolVersion\":\"{}\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"vetkit\",\"version\":\"{}\"}}}}",
+                        json_escape(proto),
+                        VERSION
+                    ),
+                ))
+            }
+            "ping" => Some(rpc_result(&id, "{}")),
+            "tools/list" => Some(rpc_result(&id, &mcp_tools_list(lang))),
+            "tools/call" => {
+                let params = req.get("params");
+                let name = params
+                    .and_then(|p| p.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let (text, is_error) = mcp_call(name, params, lang);
+                Some(rpc_result(
+                    &id,
+                    &format!(
+                        "{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}],\"isError\":{}}}",
+                        json_escape(&text),
+                        is_error
+                    ),
+                ))
+            }
+            m if m.starts_with("notifications/") => None,
+            _ => {
+                if req.get("id").is_some() {
+                    Some(rpc_error(&id, -32601, "method not found"))
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(r) = response {
+            let _ = writeln!(out, "{}", r);
+            let _ = out.flush();
+        }
+    }
+    0
+}
+
+// ---------------------------------------------------------------- 帮助 help
+
+fn help(lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!(
+            "vetkit {VERSION} — vet 系工具统一入口（一个二进制 + 一个 MCP 服务器 + 一个路由 Skill）\n\
+\n\
+vetkit 是聚合层：子命令转发给已安装的独立工具并透传退出码，不内嵌检查逻辑。\n\
+工具没装时给出中文一键安装命令。先跑 `vetkit doctor` 看装了哪些。\n\
+\n\
+用法:\n\
+  vetkit check archive <文件> [参数...]   解压前体检压缩包（unpackvet）\n\
+  vetkit check office  <文件> [参数...]   发 Office 文件前查泄漏（sendvet）\n\
+  vetkit check svg     <文件> [参数...]   AI 生成 SVG 双轴审查（svgvet）\n\
+  vetkit check csv     <文件> [参数...]   中文 CSV 乱码/长数字/公式注入（mojivet）\n\
+  vetkit check csv     <文件> --fix --out <新文件>   修复写新文件（mojivet fix）\n\
+  vetkit audit allow   [路径] [参数...]   审计 agent 放行白名单（allowvet scan）\n\
+  vetkit ingest  pack|verify|check|...    喂 agent 前打包+回执（ingestvet）\n\
+  vetkit receipt seal|verify|run|...      确定性回执账本+污点授权（receiptvet）\n\
+  vetkit probe   run|batch|doctor ...     有界并行跑命令（probevet）\n\
+  vetkit ctx     assert|query|scan|...    上下文治理账本（ctxscrub）\n\
+  vetkit course  stoploss|gate|scan|init  航向体检 Skill 脚本（coursevet）\n\
+  vetkit make diorama [参数...]           种子生成微缩岛屿（dioramafit）\n\
+  vetkit make poster  <文件.gpx> [...]    GPX 竖屏动画海报（routeposter）\n\
+  vetkit image meta|batch                 图像网页工具入口（metamop / dragpic-studio，无 CLI）\n\
+  vetkit doctor [--json]                  查全部工具安装状态（缺失给安装命令）\n\
+  vetkit mcp                              单 MCP 服务器（stdio，聚合全部子命令为工具）\n\
+  vetkit --help | --version               帮助 / 版本\n\
+\n\
+全局: --lang zh|en（任意位置，默认中文；支持该参数的工具会收到转发）\n\
+参数除 --lang 外原样转发给目标工具，各工具自己的 --help 看完整参数与退出码。\n\
+退出码: 透传目标工具的退出码；工具未安装 127；用法错误 2；doctor 有缺失 1。\n\
+\n\
+不并入: pipefit（独立主线）、descfit（合并 pipefit describe 在途）、\n\
+enclofit（硬件玩具分区）——见 https://github.com/xiaoyuzhou21/vetkit\n"
+        ),
+        Lang::En => format!(
+            "vetkit {VERSION} — one entry point for the vet tool family (one binary + one MCP server + one routing Skill)\n\
+\n\
+vetkit is an aggregation layer: subcommands forward to the independently\n\
+installed tools and pass through their exit codes; no checking logic is\n\
+embedded. Missing tools print a one-line install command. Start with\n\
+`vetkit doctor` to see what is installed.\n\
+\n\
+USAGE:\n\
+  vetkit check archive <file> [args...]   vet an archive before extraction (unpackvet)\n\
+  vetkit check office  <file> [args...]   check an Office file before sending (sendvet)\n\
+  vetkit check svg     <file> [args...]   vet AI-generated SVG (svgvet)\n\
+  vetkit check csv     <file> [args...]   Chinese CSV mojibake/long-number/formula (mojivet)\n\
+  vetkit check csv     <file> --fix --out <new>   write a fixed CSV (mojivet fix)\n\
+  vetkit audit allow   [path] [args...]   audit agent allowlists (allowvet scan)\n\
+  vetkit ingest  pack|verify|check|...    pack + receipt before feeding an agent (ingestvet)\n\
+  vetkit receipt seal|verify|run|...      deterministic receipt ledger + taint (receiptvet)\n\
+  vetkit probe   run|batch|doctor ...     bounded parallel command runner (probevet)\n\
+  vetkit ctx     assert|query|scan|...    context governance ledger (ctxscrub)\n\
+  vetkit course  stoploss|gate|scan|init  course-check Skill script (coursevet)\n\
+  vetkit make diorama [args...]           seeded miniature island (dioramafit)\n\
+  vetkit make poster  <file.gpx> [...]    GPX vertical animated poster (routeposter)\n\
+  vetkit image meta|batch                 image web tools (metamop / dragpic-studio, no CLI)\n\
+  vetkit doctor [--json]                  installation status of every tool\n\
+  vetkit mcp                              single MCP server over stdio (all subcommands as tools)\n\
+  vetkit --help | --version               help / version\n\
+\n\
+Global: --lang zh|en (any position, default Chinese; forwarded to tools that accept it).\n\
+All other arguments pass through verbatim; see each tool's own --help for\n\
+its flags and exit codes. Exit codes: the target tool's own; 127 tool not\n\
+installed; 2 usage error; doctor exits 1 when something is missing.\n\
+\n\
+Not merged in: pipefit (independent mainline), descfit (merging into\n\
+pipefit describe), enclofit (hardware-toy corner). See\n\
+https://github.com/xiaoyuzhou21/vetkit\n"
+        ),
+    }
+}
+
+// ---------------------------------------------------------------- 入口 main
+
+fn main() {
+    let raw: Vec<String> = env::args().skip(1).collect();
+    let (lang, args) = match extract_lang(&raw) {
+        Ok(v) => v,
+        Err(()) => {
+            eprintln!("--lang 只接受 zh 或 en / --lang accepts only zh or en");
+            std::process::exit(2);
+        }
+    };
+    let code = run(lang, &args);
+    std::process::exit(code);
+}
+
+fn run(lang: Lang, args: &[String]) -> i32 {
+    let Some((cmd, rest)) = args.split_first() else {
+        print!("{}", help(lang));
+        return 0;
+    };
+    match cmd.as_str() {
+        "--help" | "-h" | "help" => {
+            print!("{}", help(lang));
+            0
+        }
+        "--version" | "-V" | "version" => {
+            println!("vetkit {}", VERSION);
+            0
+        }
+        "doctor" => doctor(lang, rest.iter().any(|a| a == "--json")),
+        "mcp" => mcp_server(lang),
+        "course" => {
+            if rest.is_empty() {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        "用法: vetkit course stoploss|gate|scan|init [参数...]（coursevet 航向体检）",
+                        "Usage: vetkit course stoploss|gate|scan|init [args...] (coursevet)",
+                    )
+                );
+                2
+            } else {
+                exec_course(rest, lang)
+            }
+        }
+        "image" => image_guide(rest.first().map(|s| s.as_str()), lang),
+        _ => match route(args) {
+            Ok(iv) => exec_invocation(&iv, lang),
+            Err(()) => {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        &format!("未知子命令 `{}`。\n", args.join(" ")),
+                        &format!("Unknown subcommand `{}`.\n", args.join(" ")),
+                    )
+                );
+                eprint!("{}", help(lang));
+                2
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------- 单元测试
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn lang_default_zh_and_extract() {
+        let (lang, rest) = extract_lang(&v(&["check", "svg", "a.svg"])).unwrap();
+        assert_eq!(lang, Lang::Zh);
+        assert_eq!(rest, v(&["check", "svg", "a.svg"]));
+        let (lang, rest) = extract_lang(&v(&["--lang", "en", "doctor"])).unwrap();
+        assert_eq!(lang, Lang::En);
+        assert_eq!(rest, v(&["doctor"]));
+        let (lang, _) = extract_lang(&v(&["doctor", "--lang=zh"])).unwrap();
+        assert_eq!(lang, Lang::Zh);
+        assert!(extract_lang(&v(&["--lang", "fr"])).is_err());
+        assert!(extract_lang(&v(&["--lang"])).is_err());
+    }
+
+    #[test]
+    fn route_check_family() {
+        assert_eq!(
+            route(&v(&["check", "archive", "a.zip", "--json"])).unwrap(),
+            inv("unpackvet", &["check"], &v(&["a.zip", "--json"]))
+        );
+        assert_eq!(
+            route(&v(&["check", "office", "a.docx"])).unwrap().bin,
+            "sendvet"
+        );
+        assert_eq!(route(&v(&["check", "svg", "a.svg"])).unwrap().bin, "svgvet");
+        assert_eq!(
+            route(&v(&["check", "csv", "a.csv"])).unwrap(),
+            inv("mojivet", &["check"], &v(&["a.csv"]))
+        );
+        // --fix 转 mojivet fix 且开关本身不转发
+        assert_eq!(
+            route(&v(&["check", "csv", "a.csv", "--fix", "--out", "b.csv"])).unwrap(),
+            inv("mojivet", &["fix"], &v(&["a.csv", "--out", "b.csv"]))
+        );
+        assert!(route(&v(&["check"])).is_err());
+        assert!(route(&v(&["check", "nope", "x"])).is_err());
+    }
+
+    #[test]
+    fn route_governance_and_make() {
+        assert_eq!(
+            route(&v(&["audit", "allow", "--json"])).unwrap(),
+            inv("allowvet", &["scan"], &v(&["--json"]))
+        );
+        assert_eq!(
+            route(&v(&["audit", "allow", "corpus"])).unwrap(),
+            inv("allowvet", &[], &v(&["corpus"]))
+        );
+        assert_eq!(
+            route(&v(&["ingest", "pack", "x"])).unwrap().bin,
+            "ingestvet"
+        );
+        assert_eq!(
+            route(&v(&["receipt", "seal", "x"])).unwrap().bin,
+            "receiptvet"
+        );
+        assert_eq!(route(&v(&["probe", "doctor"])).unwrap().bin, "probevet");
+        assert_eq!(route(&v(&["ctx", "query"])).unwrap().bin, "ctxscrub");
+        assert_eq!(route(&v(&["make", "diorama"])).unwrap().bin, "dioramafit");
+        assert_eq!(
+            route(&v(&["make", "poster", "a.gpx"])).unwrap().bin,
+            "routeposter"
+        );
+        assert!(route(&v(&["make"])).is_err());
+        assert!(route(&v(&["pipefit"])).is_err()); // pipefit 不并入
+        assert!(route(&v(&[])).is_err());
+    }
+
+    #[test]
+    fn install_hint_has_one_liner() {
+        let hint = install_hint(tool("svgvet"), Lang::Zh);
+        assert!(hint.contains(
+            "curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/svgvet/main/install.sh | sh"
+        ));
+        assert!(hint.contains("cargo install svgvet"));
+        assert!(hint.contains("不内嵌"));
+        // ingestvet 无 install.sh：只给 cargo + releases，不编造脚本
+        let hint = install_hint(tool("ingestvet"), Lang::Zh);
+        assert!(!hint.contains("install.sh"));
+        assert!(hint.contains("cargo install ingestvet"));
+    }
+
+    #[test]
+    fn json_parse_and_dump() {
+        let j = parse_json(r#"{"a":1,"b":[true,null,"x\n中文"],"c":{"d":-2.5}}"#).unwrap();
+        assert_eq!(j.get("a"), Some(&Json::Num(1.0)));
+        assert_eq!(
+            j.get("b"),
+            Some(&Json::Arr(vec![
+                Json::Bool(true),
+                Json::Null,
+                Json::Str("x\n中文".to_string())
+            ]))
+        );
+        assert_eq!(parse_json(&j.dump()).unwrap(), j);
+        assert!(parse_json("{oops").is_none());
+        assert!(parse_json("").is_none());
+        let j = parse_json(r#""\ud83d\ude00""#).unwrap();
+        assert_eq!(j, Json::Str("😀".to_string()));
+    }
+
+    #[test]
+    fn mcp_tools_cover_subcommands() {
+        let list = mcp_tools_list(Lang::Zh);
+        let parsed = parse_json(&list).unwrap();
+        let tools = match parsed.get("tools") {
+            Some(Json::Arr(t)) => t.clone(),
+            _ => panic!("tools array missing"),
+        };
+        assert_eq!(tools.len(), MCP_TOOLS.len());
+        for name in [
+            "check_archive",
+            "check_office",
+            "check_svg",
+            "check_csv",
+            "audit_allow",
+            "ingest",
+            "receipt",
+            "probe",
+            "ctx",
+            "course",
+            "make_diorama",
+            "make_poster",
+            "doctor",
+            "image_guide",
+        ] {
+            assert!(
+                tools
+                    .iter()
+                    .any(|t| t.get("name").and_then(|n| n.as_str()) == Some(name)),
+                "missing MCP tool {}",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn help_mentions_every_subcommand() {
+        for lang in [Lang::Zh, Lang::En] {
+            let h = help(lang);
+            for kw in [
+                "check archive",
+                "check office",
+                "check svg",
+                "check csv",
+                "audit allow",
+                "ingest",
+                "receipt",
+                "probe",
+                "ctx",
+                "course",
+                "make diorama",
+                "make poster",
+                "image",
+                "doctor",
+                "mcp",
+            ] {
+                assert!(h.contains(kw), "help missing {}", kw);
+            }
+        }
+    }
+}

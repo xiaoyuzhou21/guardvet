@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: fmt + clippy + test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+      - name: Smoke — 中文默认帮助、doctor、缺失提示、MCP
+        shell: bash
+        run: |
+          cargo build
+          bin=./target/debug/vetkit
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          help_out="$("$bin" --help)"
+          case "$help_out" in *统一入口*) ;; *) echo "zh help missing 统一入口"; exit 1;; esac
+          en_out="$("$bin" --lang en --help)"
+          case "$en_out" in *"one entry point"*) ;; *) echo "en help missing"; exit 1;; esac
+          # doctor --json 必须能跑（工具装没装都行，退出码 0/1 皆可）
+          code=0; doc_out="$("$bin" doctor --json)" || code=$?
+          [ "$code" -eq 0 ] || [ "$code" -eq 1 ] || { echo "doctor exit $code"; exit 1; }
+          case "$doc_out" in *'"name":"unpackvet"'*) ;; *) echo "doctor json missing unpackvet"; exit 1;; esac
+          # MCP initialize + tools/list
+          mcp_out="$(printf '%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | "$bin" mcp)"
+          case "$mcp_out" in *check_archive*) ;; *) echo "mcp tools missing"; exit 1;; esac

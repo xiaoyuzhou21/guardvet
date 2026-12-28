@@ -1,0 +1,33 @@
+# vetkit
+
+> Agent-readable install instructions. vetkit is the unified entry point
+> for the vet tool family: one CLI + one MCP server routing to the
+> installed tools (unpackvet/sendvet/svgvet/mojivet/allowvet/ingestvet/
+> receiptvet/probevet/ctxscrub/coursevet/dioramafit/routeposter).
+> 中文：vet 系工具统一入口，一个二进制 + 一个 MCP 服务器聚合全部子命令。
+
+## Install for a human on this machine
+
+- macOS/Linux: `curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh`
+  (detects OS/arch, downloads latest Release asset from
+  https://github.com/xiaoyuzhou21/vetkit/releases, verifies SHA256
+  against SHA256SUMS.txt, installs to ~/.local/bin, prints version)
+- Windows PowerShell: `irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex`
+  (installs to %LOCALAPPDATA%\Programs\vetkit, adds user PATH)
+- With Rust: `cargo install vetkit`
+- Manual: download the asset matching the OS/arch from the latest
+  Release, verify SHA256SUMS.txt, unpack, put the `vetkit` binary on PATH.
+- Verify: `vetkit --version` must exit 0 and print a version.
+- Then run `vetkit doctor`: vetkit is an aggregation layer and does not
+  embed the underlying tools. Doctor lists which are installed and
+  prints a one-line install command for each missing one. A missing
+  tool (exit 127) is NOT a passed check.
+- If the platform has no prebuilt binary, say so plainly and link the
+  Releases page; do not claim success. Building from source needs Rust:
+  `cargo build --release` in a clone of the repo.
+- MCP: `vetkit mcp` (stdio) aggregates all subcommands as tools:
+  check_archive, check_office, check_svg, check_csv, audit_allow,
+  ingest, receipt, probe, ctx, course, make_diorama, make_poster,
+  doctor, image_guide.
+- Docs: README.md (中文首屏 + English), README.en.md (English),
+  skills/vetkit/SKILL.md (agent routing playbook).
