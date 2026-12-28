@@ -8,7 +8,7 @@
 
 ## 自助下载 · 四个入口，挑一个就行
 
-1. **可视化 App（不用敲命令）**——拖文件、点按钮就能查，还能自动识别本机 agent app 已装的 Skill/MCP，勾选一键体检+修复建议（只读本地扫描，MCP 只列名称不展示密钥）：去 [Releases 下载页](https://github.com/xiaoyuzhou21/vetkit/releases)，找 `app-v*` 版本里对应你系统的文件。**App 未做代码签名/公证**，系统可能拦截首次打开（见下表），请只从本仓库 Releases 下载。
+1. **可视化 App（不用敲命令）**——拖文件、点按钮就能查，还能自动识别本机 agent app 已装的 Skill/MCP，勾选一键体检+修复建议（只读本地扫描，MCP 只列名称不展示密钥）：去 [Releases 下载页](https://github.com/xiaoyuzhou21/vetkit/releases) 最新版同一页，找对应你系统的安装包（macOS 下 `.dmg`、Windows 下 `-setup.exe`/`.msi`、Linux 下 `.deb`/`.AppImage`；`tar.gz`/`zip` 是开发者命令行版）。**App 未做代码签名/公证**，系统可能拦截首次打开（见下表），请只从本仓库 Releases 下载。
 2. **主 Skill（给 agent 的路由规程）**——教 agent 什么场景跑哪个检查、怎么读退出码：`npx skills add xiaoyuzhou21/vetkit`。Skill 只是规程，真正执行检查仍靠 CLI 与各独立工具。
 3. **主 MCP（给 agent 的工具接口）**——先装下面的 CLI，再把这段 JSON 粘进你的 MCP 配置，一个服务器聚合全部工具：`{"mcpServers":{"vetkit":{"command":"vetkit","args":["mcp"]}}}`
 4. **CLI（终端 / 脚本 / CI）**——一键脚本或 cargo 二选一，装完跑 `vetkit doctor` 看还缺哪些工具：
@@ -22,7 +22,7 @@
 
 ### 下载表：每个文件是干嘛的
 
-文件名以 [Releases 页](https://github.com/xiaoyuzhou21/vetkit/releases) `app-v*` 版本实际列出的为准：
+文件名以 [Releases 页](https://github.com/xiaoyuzhou21/vetkit/releases) 最新版同一页实际列出的为准（App 安装包与命令行包同页）：
 
 | 文件 | 平台 | 干嘛的 / 怎么用 |
 |---|---|---|

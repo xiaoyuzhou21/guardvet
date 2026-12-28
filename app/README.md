@@ -67,7 +67,7 @@ app/
 └── src-tauri/                 # Tauri v2 工程（独立 crate，不影响根 CLI）
     ├── Cargo.toml             # 包名 vetkit-app；[workspace] 与根 crate 隔离
     ├── build.rs
-    ├── tauri.conf.json        # productName=vetkit，identifier=com.xiaoyuzhou21.vetkit，版本 0.2.0
+    ├── tauri.conf.json        # productName=vetkit，identifier=com.xiaoyuzhou21.vetkit，版本与根 Cargo.toml / Release tag 一致
     ├── capabilities/default.json
     ├── icons/                 # 由 assets/vetkit-icon.svg 重绘生成
     ├── binaries/              # 构建时放入 sidecar（二进制不提交）
@@ -77,7 +77,7 @@ app/
 两个容易踩的坑：主程序和 sidecar 不能同名，所以 GUI 二进制叫
 `vetkit-app`（`Cargo.toml` 的 `[[bin]]` + `tauri.conf.json` 的
 `mainBinaryName`），显示名仍是 `vetkit`；版本号在
-`src-tauri/Cargo.toml` 与 `tauri.conf.json` 两处保持一致（0.2.0）。
+`src-tauri/Cargo.toml` 与 `tauri.conf.json` 两处保持一致，且与根 Cargo.toml / Release tag 一致（发版 workflow 校验，不一致即失败）。
 
 ## 自己构建
 
@@ -109,11 +109,13 @@ tauri dev`；sidecar 没复制到位时 Rust 侧会回退找仓库根
 
 ## CI
 
-`.github/workflows/app.yml`：手动触发（`workflow_dispatch`）或推
-`app-v*` tag 时，三平台构建（macos-latest Apple Silicon 打 app+dmg、
-windows-latest 打 msi+nsis、ubuntu-22.04 打 appimage+deb），每台先
-构建根 CLI、复制成 sidecar、再 `tauri build`，安装包上传为 workflow
-artifact；发布 Release 由维护者另行整合。已知缺口：Intel Mac 未覆盖。
+发版闸门：推 `v*` tag 时 `.github/workflows/release.yml` 同时构建 CLI
+五平台压缩包与 App 三平台安装包（macos-15 Apple Silicon 打 app+dmg、
+windows-latest 打 msi+nsis、ubuntu-22.04 打 appimage+deb），**同 Release
+同页**发布，一份 `SHA256SUMS.txt` 覆盖全部资产；资产不齐 workflow 直接
+失败，不发布半成品，也不再有单独的 `app-v*` 页。
+`.github/workflows/app.yml` 只做手动构建测试（产出 workflow artifact），
+不发 Release。已知缺口：Intel Mac 未覆盖。
 
 ## 安全说明
 
@@ -199,15 +201,16 @@ Windows signing — no code changes needed.
 Same layout and steps as the Chinese section above: build the CLI at
 the repo root, copy it to `app/src-tauri/binaries/vetkit-<target-triple>`,
 then `cd app && tauri build` (GUI binary is `vetkit-app` so it never
-collides with the `vetkit` sidecar; version 0.2.0 in both
+collides with the `vetkit` sidecar; version matching the root Cargo.toml / release tag in both
 `src-tauri/Cargo.toml` and `tauri.conf.json`; identifier
 `com.xiaoyuzhou21.vetkit`). Dev fallback finds `target/release/vetkit`
 (or `target/debug/vetkit`), or set `VETKIT_BIN`.
 
-CI (`.github/workflows/app.yml`) runs on `workflow_dispatch` or
-`app-v*` tags: macOS Apple Silicon (app+dmg), Windows x64 (msi+nsis),
-Ubuntu 22.04 (appimage+deb), uploading installers as workflow
-artifacts; Releases are assembled separately by the maintainer.
+Release gate: a `v*` tag builds CLI archives and app installers
+(macOS Apple Silicon dmg, Windows msi/nsis, Ubuntu deb/AppImage) and
+publishes them on ONE Release page with a single SHA256SUMS.txt
+covering all assets; missing assets fail the workflow. `app.yml` is
+manual build-test only and never publishes a separate app page.
 Intel Macs are not covered yet.
 
 Security: CLI invoked via argv array, never a shell; frontend

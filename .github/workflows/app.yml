@@ -1,36 +1,31 @@
-# vetkit desktop app (Tauri v2) — build installers for macOS / Windows / Linux.
+# vetkit desktop app (Tauri v2) — manual build test only.
 #
-# Triggers: manual (workflow_dispatch) or pushing an `app-v*` tag.
-# Uploads installers as workflow artifacts only; publishing a GitHub
-# Release from them is handled separately by the maintainer.
-#
-# Unsigned on purpose (no certificates bought):
-#   - macOS: ad-hoc signing identity "-" (see tauri.conf.json),
-#     not Developer ID, not notarized -> Gatekeeper will ask.
-#   - Windows: no Authenticode -> SmartScreen will ask.
-# app/README.md explains the first-open steps for users.
+# RELEASE GATE (2026-12-28): installers are published ONLY by
+# release.yml, on the SAME Release page as the CLI archives for a
+# v* tag. This workflow never creates a separate app-v* release
+# page; it only uploads workflow artifacts so packaging can be
+# tested (or backfilled onto an existing release by a maintainer).
+# Unsigned on purpose: macOS ad-hoc signing, Windows no
+# Authenticode. app/README.md explains first-open steps.
 
 name: app
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "app-v*"
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: ${{ matrix.label }}
+
+  build-app:
+    name: app (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macos-15 is Apple Silicon (aarch64-apple-darwin).
-          # Intel Macs are NOT covered by this workflow.
+          # macos-15 is Apple Silicon (aarch64-apple-darwin). Intel Macs NOT covered.
           - os: macos-15
             label: macOS (Apple Silicon)
             bundles: app,dmg
@@ -40,13 +35,10 @@ jobs:
           - os: ubuntu-22.04
             label: Linux (x64)
             bundles: appimage,deb
-
     steps:
       - uses: actions/checkout@v4
-
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
-
       - name: Install Linux system dependencies (webkit2gtk etc.)
         if: runner.os == 'Linux'
         run: |
@@ -59,17 +51,9 @@ jobs:
             libssl-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev
-
-      # 1. Build the CLI first: it becomes the app's sidecar.
-      - name: Build vetkit CLI (release)
+      - name: Build CLI (becomes the app sidecar)
         shell: bash
         run: cargo build --release
-
-      # 2. Copy it where Tauri expects externalBin sidecars:
-      #    app/src-tauri/binaries/vetkit-<target-triple>[.exe]
-      #    (Tauri strips the triple suffix again when bundling, so the
-      #    installed app contains a plain "vetkit" next to the GUI
-      #    binary "vetkit-app" — no name collision.)
       - name: Stage CLI as Tauri sidecar
         shell: bash
         run: |
@@ -83,30 +67,20 @@ jobs:
           chmod +x "app/src-tauri/binaries/vetkit-${triple}${ext}" || true
           ls -la app/src-tauri/binaries
           "app/src-tauri/binaries/vetkit-${triple}${ext}" --version
-
-      # 3. Tauri CLI from npm: prebuilt binary, far faster and more
-      #    predictable in CI than `cargo install tauri-cli`.
       - name: Install Tauri CLI v2 (npm)
         shell: bash
         run: |
           npm install --global "@tauri-apps/cli@^2"
           tauri --version
-
-      # 4. Build + bundle only this platform's formats.
-      #    Frontend is plain HTML/CSS/JS in app/ui — no npm build.
       - name: Build desktop app
         shell: bash
         working-directory: app
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: tauri build --bundles "${{ matrix.bundles }}"
-
       - name: Show bundle output
         shell: bash
-        run: |
-          find app/src-tauri/target/release/bundle -type f -print || true
-          du -sh app/src-tauri/target/release/bundle/* 2>/dev/null || true
-
+        run: find app/src-tauri/target/release/bundle -type f -print || true
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
@@ -118,41 +92,3 @@ jobs:
             app/src-tauri/target/release/bundle/**/*.AppImage
             app/src-tauri/target/release/bundle/**/*.deb
           if-no-files-found: error
-
-  publish:
-    name: Publish App Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/app-v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Flatten + SHA256SUMS
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          find dist -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' \) ! -name 'linuxdeploy*' -exec cp -v {} out/ \;
-          cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -la
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: out/*
-          generate_release_notes: false
-          body: |
-            ## 中文
-
-            守验 vetkit 可视化 App ${{ github.ref_name }}：拖文件进来自动识别分发体检（压缩包/Office/SVG/CSV），中文默认、英文可切换，doctor 面板看工具安装状态。未签名/未公证：macOS 右键打开，Windows SmartScreen 点「仍要运行」，只从本仓下载并用 SHA256SUMS.txt 核对。
-
-            | 平台 | 文件 | 干嘛的 |
-            |---|---|---|
-            | macOS | `*.dmg` | 双击挂载拖进应用程序 |
-            | Windows | `*-setup.exe` / `*.msi` | 双击安装 |
-            | Linux | `*.deb` / `*.AppImage` | deb 包管理安装 / AppImage 直接运行 |
-
-            ## English
-
-            vetkit visual app ${{ github.ref_name }}: drop a file to auto-route checks (archive/Office/SVG/CSV), Chinese by default with English toggle. Unsigned/not notarized; verify with SHA256SUMS.txt.
