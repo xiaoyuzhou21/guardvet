@@ -125,13 +125,12 @@ fn forwards_args_and_exit_code() {
         .unwrap();
     assert_eq!(out.status.code(), Some(3), "exit code pass-through");
     let stdout = String::from_utf8_lossy(&out.stdout);
+    // svgvet>=0.1.1 已支持 --lang：中文默认转发 --lang zh
     assert!(
-        stdout.contains("fake-svgvet:check a.svg --json"),
+        stdout.contains("fake-svgvet:check a.svg --json --lang zh"),
         "{}",
         stdout
     );
-    // svgvet 不接受 --lang，vetkit 不应转发它
-    assert!(!stdout.contains("--lang"), "{}", stdout);
 }
 
 #[cfg(unix)]
@@ -209,4 +208,87 @@ fn mcp_initialize_list_and_call_doctor() {
     // check_svg：svgvet 未装 → 错误里给安装提示，不假装检查过
     assert!(lines[3].contains("\"isError\":true"), "{}", lines[3]);
     assert!(lines[3].contains("svgvet"), "{}", lines[3]);
+}
+
+/// 2026-12-28 注册表同步：svgvet/mojivet/ingestvet/routeposter 补齐
+/// --lang 后，vetkit 必须把语言转发给这四个工具（此前漏转发，
+/// 英文 locale 下 `--lang zh` 对它们无效）。
+#[cfg(unix)]
+#[test]
+fn forwards_lang_to_newly_bilingual_tools() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-lang");
+    for bin in ["svgvet", "mojivet", "ingestvet", "routeposter"] {
+        let fake = dir.join(bin);
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"fake-{}:$*\"\n", bin)).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let home = temp_dir("home-lang");
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["--lang", "en", "check", "svg", "a.svg"],
+            "fake-svgvet:check a.svg --lang en",
+        ),
+        (
+            &["--lang", "en", "check", "csv", "a.csv"],
+            "fake-mojivet:check a.csv --lang en",
+        ),
+        (
+            &["--lang", "en", "ingest", "verify", "bundle"],
+            "fake-ingestvet:verify bundle --lang en",
+        ),
+        (
+            &["--lang", "en", "make", "poster", "track.gpx"],
+            "fake-routeposter:track.gpx --lang en",
+        ),
+    ];
+    for (args, want) in cases {
+        let out = vetkit()
+            .args(*args)
+            .env("PATH", &dir)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{:?}", args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains(want), "want {} got {}", want, stdout);
+    }
+}
+
+/// MCP args 里自带 --lang 时不重复补（ingestvet/routeposter 对重复
+/// --lang 直接报错）。
+#[cfg(unix)]
+#[test]
+fn mcp_does_not_duplicate_lang() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-mcp-lang");
+    let fake = dir.join("ingestvet");
+    std::fs::write(&fake, "#!/bin/sh\necho \"fake-ingestvet:$*\"\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-mcp-lang");
+    let mut child = vetkit()
+        .arg("mcp")
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"ingest","arguments":{{"args":["verify","bundle","--lang","en"]}}}}}}"#
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("fake-ingestvet:verify bundle --lang en"),
+        "{}",
+        stdout
+    );
+    assert_eq!(stdout.matches("--lang").count(), 1, "{}", stdout);
 }

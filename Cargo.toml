@@ -1,6 +1,6 @@
 [package]
 name = "vetkit"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 rust-version = "1.74"
 description = "vet 系工具统一入口：一个二进制聚合 unpackvet/sendvet/svgvet/mojivet/allowvet/ingestvet/receiptvet/probevet/ctxscrub/coursevet/dioramafit/routeposter，单 MCP 服务器 + 路由 Skill，中文默认 | One entry point for the vet tool family: a single CLI + MCP server routing to the installed vet tools, bilingual zh/en."

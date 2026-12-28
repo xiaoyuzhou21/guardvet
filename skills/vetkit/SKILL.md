@@ -5,7 +5,7 @@ license: MIT
 compatibility: "需要 vetkit 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，vetkit 本身不内嵌检查逻辑。Requires the vetkit binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.3.1"
+  version: "0.3.2"
   homepage: "https://github.com/xiaoyuzhou21/vetkit"
 ---
 
@@ -79,8 +79,8 @@ vetkit doctor --json   # 机器读清单（manifest/1）
 | 查全部工具装没装 | `vetkit doctor [--json]` | — | 0 全就绪 · 1 有缺失（附安装命令） |
 | 给 agent 一个 MCP 服务器 | `vetkit mcp` | — | stdio，14 个工具聚合，见下节与 `docs/mcp.md` |
 
-语言：默认中文，`--lang en` 切英文（任意位置；接受该参数的
-工具会收到转发）。
+语言：默认中文，`--lang en` 切英文（任意位置；全部 CLI 工具
+都会收到转发，coursevet Skill 除外）。
 
 ## MCP 用法（与 CLI 同一套工具）
 

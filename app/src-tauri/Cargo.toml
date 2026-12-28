@@ -1,6 +1,6 @@
 [package]
 name = "vetkit-app"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "vetkit 桌面版：拖文件进来，按扩展名自动分发给 vet 系工具只读体检（聚合入口，不内嵌各工具）"
 license = "MIT"

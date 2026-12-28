@@ -1,3 +1,8 @@
+## v0.3.2 — 2026-12-28
+
+- 路由注册表同步：svgvet（>=0.1.1）/ mojivet（>=0.1.2）/ ingestvet（>=0.1.3）/ routeposter（>=0.1.4）已补齐 `--lang zh|en`，vetkit 现在把语言转发给全部 CLI 工具（此前这四个漏转发，`vetkit --lang zh check svg ...` 在英文 locale 下对它们无效）。MCP args 自带 `--lang` 时不重复补，避免对重复参数报错的工具被打挂。
+- Registry sync: svgvet/mojivet/ingestvet/routeposter now support `--lang`, so vetkit forwards the language to every CLI tool; MCP calls no longer duplicate a caller-supplied `--lang`.
+
 ## v0.3.1 — 2026-12-28
 
 - App 内置安检引擎：压缩包（穿越/链接/双扩展/压缩比）、Office（宏/修订/批注/隐藏表/外部链接/元数据）、SVG（脚本/事件/外链）、CSV（乱码/长数字/公式注入）、技能包（frontmatter/引用/危险指令）拖入即检，本地解析不上传，不装工具也能查核心项；中文报告可视化+一键导出 JSON 报告。完整深度检查仍归各独立工具，报告明示未覆盖范围。

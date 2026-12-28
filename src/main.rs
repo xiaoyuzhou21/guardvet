@@ -84,7 +84,9 @@ struct Tool {
     krate: Option<&'static str>,
     /// 仓里是否有 install.sh 一键脚本
     install_sh: bool,
-    /// 该工具是否接受 --lang zh|en（接受才转发，避免未知参数报错）
+    /// 该工具是否接受 --lang zh|en（接受才转发，避免未知参数报错）。
+    /// 2026-12-28 同步：svgvet>=0.1.1 / mojivet>=0.1.2 /
+    /// ingestvet>=0.1.3 / routeposter>=0.1.4 已补齐 --lang，全部转发。
     lang_forward: bool,
     desc_zh: &'static str,
     desc_en: &'static str,
@@ -114,7 +116,7 @@ const TOOLS: &[Tool] = &[
         repo: "xiaoyuzhou21/svgvet",
         krate: Some("svgvet"),
         install_sh: true,
-        lang_forward: false,
+        lang_forward: true,
         desc_zh: "AI 生成 SVG 入库前安全+质量双轴审查，只报不改",
         desc_en: "Security + quality vetting for AI-generated SVG, report-only",
     },
@@ -123,7 +125,7 @@ const TOOLS: &[Tool] = &[
         repo: "xiaoyuzhou21/mojivet",
         krate: Some("mojivet"),
         install_sh: true,
-        lang_forward: false,
+        lang_forward: true,
         desc_zh: "中文 CSV 进 Excel 前查 GBK 乱码/长数字/公式注入，可修复",
         desc_en: "Chinese CSV mojibake / long-number / formula-injection check and fix",
     },
@@ -141,7 +143,7 @@ const TOOLS: &[Tool] = &[
         repo: "xiaoyuzhou21/ingestvet",
         krate: Some("ingestvet"),
         install_sh: false,
-        lang_forward: false,
+        lang_forward: true,
         desc_zh: "文件喂 agent 前确定性打包 JSONL + 回执对账",
         desc_en: "Deterministic pack + receipt before feeding files to an agent",
     },
@@ -186,7 +188,7 @@ const TOOLS: &[Tool] = &[
         repo: "xiaoyuzhou21/routeposter",
         krate: Some("routeposter"),
         install_sh: false,
-        lang_forward: false,
+        lang_forward: true,
         desc_zh: "GPX 轨迹生成 1080×1920 竖屏动画 SVG 海报",
         desc_en: "GPX track to a 1080x1920 vertical animated SVG route poster",
     },
@@ -368,6 +370,18 @@ fn route(args: &[String]) -> Result<Invocation, ()> {
 
 // ---------------------------------------------------------------- 执行 exec
 
+/// 给转发参数补 --lang（工具已收到用户自带的 --lang 时不重复补：
+/// ingestvet/routeposter 等对重复 --lang 直接报错，MCP args 里可能自带）。
+fn append_lang(argv: &mut Vec<String>, lang: Lang) {
+    if !argv
+        .iter()
+        .any(|a| a == "--lang" || a.starts_with("--lang="))
+    {
+        argv.push("--lang".to_string());
+        argv.push(lang.code().to_string());
+    }
+}
+
 /// 转发执行：继承 stdio，透传退出码。工具缺失 → 安装提示 + 127。
 fn exec_invocation(iv: &Invocation, lang: Lang) -> i32 {
     let t = tool(iv.bin);
@@ -377,8 +391,7 @@ fn exec_invocation(iv: &Invocation, lang: Lang) -> i32 {
     };
     let mut argv = iv.argv.clone();
     if t.lang_forward {
-        argv.push("--lang".to_string());
-        argv.push(lang.code().to_string());
+        append_lang(&mut argv, lang);
     }
     match Command::new(&path).args(&argv).status() {
         Ok(status) => status.code().unwrap_or(1),
@@ -1108,8 +1121,7 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
     };
     let mut argv = iv.argv.clone();
     if tool_info.lang_forward {
-        argv.push("--lang".to_string());
-        argv.push(lang.code().to_string());
+        append_lang(&mut argv, lang);
     }
     run_capture(&path, &argv, lang)
 }
@@ -1913,7 +1925,7 @@ vetkit 是聚合层：子命令转发给已安装的独立工具并透传退出�
   vetkit mcp                              单 MCP 服务器（stdio，聚合全部子命令为工具）\n\
   vetkit --help | --version               帮助 / 版本\n\
 \n\
-全局: --lang zh|en（任意位置，默认中文；支持该参数的工具会收到转发）\n\
+全局: --lang zh|en（任意位置，默认中文；全部 CLI 工具都会收到转发）\n\
 参数除 --lang 外原样转发给目标工具，各工具自己的 --help 看完整参数与退出码。\n\
 退出码: 透传目标工具的退出码；工具未安装 127；用法错误 2；doctor 有缺失 1。\n\
 \n\
