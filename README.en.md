@@ -8,7 +8,7 @@
 
 ## Get vetkit · four ways in, pick one
 
-1. **Visual app (no terminal)** — drag a file, click a button, get the check; for people who don't want a command line. Go to the [Releases page](https://github.com/xiaoyuzhou21/vetkit/releases) and pick the file for your system from the `app-v*` release. **The app is unsigned / not notarized**, so your OS may block the first launch (see the table below) — only download it from this repo's Releases.
+1. **Visual app (no terminal)** — drag a file, click a button, get the check; it also auto-detects skills/MCP servers installed in your local agent apps for tick-and-check audits with fix suggestions (read-only local scan, MCP listed by name only, secrets never shown). Go to the [Releases page](https://github.com/xiaoyuzhou21/vetkit/releases) and pick the file for your system from the `app-v*` release. **The app is unsigned / not notarized**, so your OS may block the first launch (see the table below) — only download it from this repo's Releases.
 2. **Main Skill (routing playbook for agents)** — teaches an agent which check to run when and how to read exit codes: `npx skills add xiaoyuzhou21/vetkit`. The Skill is only the playbook; the checks themselves run through the CLI and the individual tools.
 3. **Main MCP (tool interface for agents)** — install the CLI below first, then paste this JSON into your MCP config; one server aggregates every tool: `{"mcpServers":{"vetkit":{"command":"vetkit","args":["mcp"]}}}`
 4. **CLI (terminal / scripts / CI)** — one-line script or cargo, then run `vetkit doctor` to see which tools are still missing:

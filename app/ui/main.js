@@ -506,3 +506,92 @@ async function runInstall(action) {
 $("installPreviewBtn").addEventListener("click", () => runInstall("preview"));
 $("installBtn").addEventListener("click", () => runInstall("install"));
 $("uninstallBtn").addEventListener("click", () => runInstall("uninstall"));
+
+/* ---------------- local discovery: skills / MCP ---------------- */
+
+let discoveredItems = [];
+let selectedReports = [];
+
+async function runDiscover() {
+  const body = $("discoverBody");
+  body.innerHTML = '<p class="muted">' + esc(t().discoverScanning) + "</p>";
+  try {
+    const d = await invoke("discover_local", { lang: lang });
+    discoveredItems = d.items || [];
+    const agents = discoveredItems.filter((i) => i.kind === "agent");
+    const checkable = discoveredItems.filter((i) => i.kind !== "agent");
+    if (!checkable.length) {
+      body.innerHTML = '<p class="muted">' + esc(t().discoverNone) + "</p>" +
+        '<p class="muted">' + esc(d.note || "") + "</p>";
+      return;
+    }
+    let html = '<p class="doctor-summary">' + esc(t().discoverCount(
+      agents.length,
+      checkable.filter((i) => i.kind === "skill").length,
+      checkable.filter((i) => i.kind === "mcp").length)) + "</p>";
+    html += '<div class="tool-list">';
+    checkable.forEach((item, idx) => {
+      html += '<label class="tool"><input type="checkbox" class="discover-check" data-idx="' +
+        discoveredItems.indexOf(item) + '" checked> ' +
+        '<span class="tname">' + esc(item.name) + "</span>" +
+        '<span class="tkind">' + esc(item.kind.toUpperCase()) + " · " + esc(item.detail || item.agent) + "</span>" +
+        '<span class="tdetail">' + esc(item.path) + "</span></label>";
+    });
+    html += "</div><p class=\"muted\">" + esc(d.note || "") + "</p>";
+    body.innerHTML = html;
+  } catch (e) {
+    body.innerHTML = '<p class="status error">' + esc(t().installFailed + e) + "</p>";
+  }
+}
+
+async function runCheckSelected() {
+  const picked = Array.from(document.querySelectorAll(".discover-check:checked"))
+    .map((el) => discoveredItems[Number(el.getAttribute("data-idx"))])
+    .filter(Boolean);
+  const box = $("discoverReports");
+  if (!picked.length) {
+    box.innerHTML = '<p class="muted">' + esc(t().discoverPickFirst) + "</p>";
+    return;
+  }
+  box.innerHTML = '<p class="muted">' + esc(t().discoverChecking) + "</p>";
+  try {
+    selectedReports = await invoke("check_selected", { items: picked, lang: lang });
+    box.innerHTML = selectedReports.map((r) => {
+      let html = '<article class="report"><div class="report-head">' +
+        '<span class="report-name">' + esc(r.name) + "</span>" +
+        '<span class="kind-tag">' + esc(r.kind.toUpperCase()) + " · " + esc(r.agent) + "</span>" +
+        exitBadge(r.exit_code) + "</div><p>" + esc(r.summary) + "</p>";
+      if (r.findings && r.findings.length) {
+        html += r.findings.map((f) =>
+          '<div class="finding ' + esc(sevClass(f.severity)) + '"><b>' + esc(f.code) +
+          "</b> " + esc(f.message) + "</div>").join("");
+      }
+      if (r.fix_suggestions && r.fix_suggestions.length) {
+        html += '<div class="notice"><p><strong>' + esc(t().fixTitle) + "</strong></p><ul>" +
+          r.fix_suggestions.map((s) => "<li>" + esc(s) + "</li>").join("") + "</ul></div>";
+      }
+      return html + "</article>";
+    }).join("");
+  } catch (e) {
+    box.innerHTML = '<p class="status error">' + esc(t().installFailed + e) + "</p>";
+  }
+}
+
+$("discoverBtn").addEventListener("click", runDiscover);
+$("discoverAllBtn").addEventListener("click", () => {
+  document.querySelectorAll(".discover-check").forEach((el) => { el.checked = true; });
+});
+$("discoverCheckBtn").addEventListener("click", runCheckSelected);
+$("discoverExportBtn").addEventListener("click", async () => {
+  try {
+    await invoke("export_report", {
+      content: JSON.stringify({ discovered: discoveredItems, reports: selectedReports }, null, 2),
+      suggested: "vetkit-local-check.json",
+    });
+  } catch (e) { setStatus(t().checkFailed + e, true); }
+});
+$("updateCheckBtn").addEventListener("click", async () => {
+  setStatus(t().updateNote);
+  await runDoctor();
+  document.getElementById("doctorPanel").scrollIntoView({ behavior: "smooth" });
+});
