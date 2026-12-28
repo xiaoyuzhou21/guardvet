@@ -64,7 +64,11 @@ fn help_zh_default_and_en() {
 fn version() {
     let (code, out, _) = run(&["--version"]);
     assert_eq!(code, 0);
-    assert!(out.starts_with("vetkit 0.3.0"), "{}", out);
+    assert!(
+        out.starts_with(&format!("vetkit {}", env!("CARGO_PKG_VERSION"))),
+        "{}",
+        out
+    );
 }
 
 #[test]
