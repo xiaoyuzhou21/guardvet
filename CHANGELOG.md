@@ -1,4 +1,4 @@
-## v0.3.0 — 2026-12-28
+## v0.3.1 — 2026-12-28
 
 - App 内置安检引擎：压缩包（穿越/链接/双扩展/压缩比）、Office（宏/修订/批注/隐藏表/外部链接/元数据）、SVG（脚本/事件/外链）、CSV（乱码/长数字/公式注入）、技能包（frontmatter/引用/危险指令）拖入即检，本地解析不上传，不装工具也能查核心项；中文报告可视化+一键导出 JSON 报告。完整深度检查仍归各独立工具，报告明示未覆盖范围。
 - 一键将主 Skill+MCP 安装进用户指定的 agent app（预览/备份/回滚）。
@@ -6,7 +6,7 @@
 
 # 更新日志 / Changelog
 
-## v0.3.0 — 2026-12-28
+## v0.3.1 — 2026-12-28
 
 - 一键装进 agent app：`vetkit install --list` 探测本机 Claude Code / Codex / Cursor / Windsurf / Gemini CLI；`vetkit install <agent>` 把主 Skill + MCP 配置一键写入用户指定目标（写入前预览、原配置备份 `*.vetkit-bak-*`、非交互无 `--yes` 只预览、坏 JSON 拒绝覆盖、敏感值不回显）；`vetkit uninstall <agent>` 回滚。App 内新增同功能面板（选 agent → 预览 → 一键安装/卸载）。
 - One-click install into agent apps: detect Claude Code / Codex / Cursor / Windsurf / Gemini CLI, preview, backup, install Skill + MCP, uninstall to roll back. Same panel in the desktop app.

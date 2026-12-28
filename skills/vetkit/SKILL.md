@@ -5,7 +5,7 @@ license: MIT
 compatibility: "需要 vetkit 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，vetkit 本身不内嵌检查逻辑。Requires the vetkit binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.3.0"
+  version: "0.3.1"
   homepage: "https://github.com/xiaoyuzhou21/vetkit"
 ---
 
