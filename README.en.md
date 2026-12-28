@@ -55,6 +55,9 @@ vetkit is an **aggregation layer**, not a bundle: subcommands forward to the ind
 | `vetkit make poster <file.gpx>` | routeposter | GPX vertical animated SVG poster |
 | `vetkit image meta\|batch` | metamop / dragpic-studio | Image web tools (no CLI; prints where to get them) |
 | `vetkit doctor [--json]` | — | Installation status of every tool |
+| `vetkit install --list` | — | detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini) |
+| `vetkit install <agent> [--yes]` | — | one-click install Skill+MCP into an agent (preview/backup/uninstall) |
+| `vetkit uninstall <agent> [--yes]` | — | remove vetkit from an agent (rollback) |
 | `vetkit mcp` | — | Single MCP server over stdio, all subcommands as tools |
 
 All arguments except `--lang zh|en` (any position, default Chinese) pass through verbatim; see each tool's own `--help` for its flags and exit codes. Exit codes are the target tool's own; 127 = tool not installed, 2 = usage error, `doctor` exits 1 when something is missing.

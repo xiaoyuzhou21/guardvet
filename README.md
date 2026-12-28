@@ -55,6 +55,9 @@ vetkit 是**聚合层**，不是把所有工具塞进一个二进制：子命令
 | `vetkit make poster <文件.gpx>` | routeposter | GPX 竖屏动画 SVG 海报 |
 | `vetkit image meta\|batch` | metamop / dragpic-studio | 图像网页工具入口（无 CLI，给获取地址） |
 | `vetkit doctor [--json]` | — | 查全部工具安装状态，缺失给安装命令 |
+| `vetkit install --list` | — | 探测本机 agent app（Claude Code/Codex/Cursor/Windsurf/Gemini） |
+| `vetkit install <agent> [--yes]` | — | 一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载） |
+| `vetkit uninstall <agent> [--yes]` | — | 从指定 agent 卸载 vetkit（回滚） |
 | `vetkit mcp` | — | 单 MCP 服务器（stdio），全部子命令聚合为工具 |
 
 参数除 `--lang zh|en`（任意位置，默认中文）外原样转发；各工具自己的 `--help` 看完整参数与退出码。退出码透传目标工具；工具未安装为 127，用法错误为 2，`doctor` 有缺失为 1。

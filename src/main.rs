@@ -1222,6 +1222,665 @@ fn mcp_server(lang: Lang) -> i32 {
     0
 }
 
+// ------------------------------------------------- install 一键装进 agent app
+//
+// `vetkit install <agent>` 把主 Skill + MCP 配置一键写进用户指定的
+// agent app（Claude Code / Codex / Cursor / Windsurf / Gemini CLI）。
+// 安全规矩：只写用户点名的目标；写入前预览计划（不回显原配置的任何
+// 值，里面可能有密钥）；改动已有文件前先备份（*.vetkit-bak-<时间>）；
+// 非交互且没给 --yes 时只预览不落盘；`vetkit uninstall <agent>` 回滚。
+// Skill 本体随二进制内嵌（skills/vetkit/SKILL.md），不联网。
+
+const SKILL_MD: &str = include_str!("../skills/vetkit/SKILL.md");
+
+struct AgentApp {
+    id: &'static str,
+    name: &'static str,
+    /// 探测用二进制名（PATH 上有 = 大概率装了）
+    bin: &'static str,
+    /// 配置根目录（相对 home）
+    root: &'static [&'static str],
+    /// Skill 目录（相对 home），None = 该 app 无 Skill 目录概念
+    skills_dir: Option<&'static [&'static str]>,
+    /// MCP 配置文件（相对 home）
+    mcp_file: &'static [&'static str],
+    /// MCP 配置格式：json（mcpServers 键）或 codex-toml
+    mcp_kind: &'static str,
+}
+
+const AGENTS: &[AgentApp] = &[
+    AgentApp {
+        id: "claude",
+        name: "Claude Code",
+        bin: "claude",
+        root: &[".claude"],
+        skills_dir: Some(&[".claude", "skills"]),
+        mcp_file: &[".claude.json"],
+        mcp_kind: "json",
+    },
+    AgentApp {
+        id: "codex",
+        name: "Codex",
+        bin: "codex",
+        root: &[".codex"],
+        skills_dir: Some(&[".codex", "skills"]),
+        mcp_file: &[".codex", "config.toml"],
+        mcp_kind: "codex-toml",
+    },
+    AgentApp {
+        id: "cursor",
+        name: "Cursor",
+        bin: "cursor",
+        root: &[".cursor"],
+        skills_dir: Some(&[".cursor", "skills"]),
+        mcp_file: &[".cursor", "mcp.json"],
+        mcp_kind: "json",
+    },
+    AgentApp {
+        id: "windsurf",
+        name: "Windsurf",
+        bin: "windsurf",
+        root: &[".codeium", "windsurf"],
+        skills_dir: Some(&[".codeium", "windsurf", "skills"]),
+        mcp_file: &[".codeium", "windsurf", "mcp_config.json"],
+        mcp_kind: "json",
+    },
+    AgentApp {
+        id: "gemini",
+        name: "Gemini CLI",
+        bin: "gemini",
+        root: &[".gemini"],
+        skills_dir: Some(&[".gemini", "skills"]),
+        mcp_file: &[".gemini", "settings.json"],
+        mcp_kind: "json",
+    },
+];
+
+fn agent_home() -> Option<PathBuf> {
+    // VETKIT_HOME 仅供测试/便携场景覆盖 home 根目录。
+    if let Ok(h) = env::var("VETKIT_HOME") {
+        if !h.is_empty() {
+            return Some(PathBuf::from(h));
+        }
+    }
+    home_dir()
+}
+
+fn join_rel(home: &Path, rel: &[&str]) -> PathBuf {
+    rel.iter().fold(home.to_path_buf(), |p, c| p.join(c))
+}
+
+fn agent_detected(a: &AgentApp, home: &Path) -> bool {
+    join_rel(home, a.root).is_dir() || locate(a.bin).is_some()
+}
+
+/// MCP 条目：command 用当前 vetkit 可执行文件的绝对路径（App sidecar
+/// 场景下 PATH 上未必有 vetkit），拿不到才退回裸名。
+fn mcp_entry_json() -> Json {
+    let cmd = env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "vetkit".to_string());
+    Json::Obj(vec![
+        ("command".to_string(), Json::Str(cmd)),
+        (
+            "args".to_string(),
+            Json::Arr(vec![Json::Str("mcp".to_string())]),
+        ),
+    ])
+}
+
+fn json_pretty(v: &Json, indent: usize) -> String {
+    let pad = "  ".repeat(indent);
+    let pad2 = "  ".repeat(indent + 1);
+    match v {
+        Json::Obj(pairs) if !pairs.is_empty() => {
+            let items: Vec<String> = pairs
+                .iter()
+                .map(|(k, val)| {
+                    format!(
+                        "{}\"{}\": {}",
+                        pad2,
+                        json_escape(k),
+                        json_pretty(val, indent + 1)
+                    )
+                })
+                .collect();
+            format!("{{\n{}\n{}}}", items.join(",\n"), pad)
+        }
+        Json::Arr(items) if !items.is_empty() => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|i| format!("{}{}", pad2, json_pretty(i, indent + 1)))
+                .collect();
+            format!("[\n{}\n{}]", parts.join(",\n"), pad)
+        }
+        other => other.dump(),
+    }
+}
+
+/// 把 mcpServers.vetkit 并入已有 JSON 文本（保留其它键与顺序）。
+/// Err = 原文件不是合法 JSON 对象，拒绝覆盖（不假成功）。
+fn merge_mcp_json(existing: &str) -> Result<String, String> {
+    let mut root = if existing.trim().is_empty() {
+        Json::Obj(Vec::new())
+    } else {
+        match parse_json(existing) {
+            Some(j @ Json::Obj(_)) => j,
+            _ => return Err("not-json-object".to_string()),
+        }
+    };
+    if let Json::Obj(pairs) = &mut root {
+        let servers = match pairs.iter_mut().find(|(k, _)| k == "mcpServers") {
+            Some((_, v)) => v,
+            None => {
+                pairs.push(("mcpServers".to_string(), Json::Obj(Vec::new())));
+                &mut pairs.last_mut().unwrap().1
+            }
+        };
+        match servers {
+            Json::Obj(sp) => {
+                if let Some(slot) = sp.iter_mut().find(|(k, _)| k == "vetkit") {
+                    slot.1 = mcp_entry_json();
+                } else {
+                    sp.push(("vetkit".to_string(), mcp_entry_json()));
+                }
+            }
+            _ => return Err("mcpServers-not-object".to_string()),
+        }
+    }
+    Ok(json_pretty(&root, 0) + "\n")
+}
+
+fn remove_mcp_json(existing: &str) -> Result<Option<String>, String> {
+    let mut root = match parse_json(existing) {
+        Some(j @ Json::Obj(_)) => j,
+        _ => return Err("not-json-object".to_string()),
+    };
+    let mut removed = false;
+    if let Json::Obj(pairs) = &mut root {
+        if let Some((_, Json::Obj(sp))) = pairs.iter_mut().find(|(k, _)| k == "mcpServers") {
+            let before = sp.len();
+            sp.retain(|(k, _)| k != "vetkit");
+            removed = sp.len() != before;
+        }
+    }
+    Ok(if removed {
+        Some(json_pretty(&root, 0) + "\n")
+    } else {
+        None
+    })
+}
+
+const CODEX_SECTION: &str = "[mcp_servers.vetkit]";
+
+fn codex_section_text() -> String {
+    let cmd = env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "vetkit".to_string());
+    format!(
+        "{}\ncommand = \"{}\"\nargs = [\"mcp\"]\n",
+        CODEX_SECTION,
+        cmd.replace('\\', "\\\\").replace('"', "\\\"")
+    )
+}
+
+/// Codex config.toml：已有 [mcp_servers.vetkit] 段则整段替换，否则追加。
+fn merge_codex_toml(existing: &str) -> String {
+    let section = codex_section_text();
+    if let Some(start) = existing.find(CODEX_SECTION) {
+        let after = &existing[start + CODEX_SECTION.len()..];
+        let end = after
+            .find("\n[")
+            .map(|i| start + CODEX_SECTION.len() + i + 1)
+            .unwrap_or(existing.len());
+        format!("{}{}{}", &existing[..start], section, &existing[end..])
+    } else if existing.trim().is_empty() {
+        section
+    } else {
+        format!("{}\n{}", existing.trim_end(), section)
+    }
+}
+
+fn remove_codex_toml(existing: &str) -> Option<String> {
+    let start = existing.find(CODEX_SECTION)?;
+    let after = &existing[start + CODEX_SECTION.len()..];
+    let end = after
+        .find("\n[")
+        .map(|i| start + CODEX_SECTION.len() + i + 1)
+        .unwrap_or(existing.len());
+    Some(format!("{}{}", &existing[..start], &existing[end..]))
+}
+
+fn backup_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{}", secs)
+}
+
+/// 写文件前备份已有文件，返回备份路径（新建文件无备份）。
+fn backup_if_exists(path: &Path) -> io::Result<Option<PathBuf>> {
+    if path.is_file() {
+        let bak = PathBuf::from(format!("{}.vetkit-bak-{}", path.display(), backup_stamp()));
+        std::fs::copy(path, &bak)?;
+        Ok(Some(bak))
+    } else {
+        Ok(None)
+    }
+}
+
+fn write_with_backup(path: &Path, content: &str) -> io::Result<Option<PathBuf>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bak = backup_if_exists(path)?;
+    std::fs::write(path, content)?;
+    Ok(bak)
+}
+
+struct InstallOpts {
+    skill: bool,
+    mcp: bool,
+    dry_run: bool,
+    yes: bool,
+}
+
+fn install_list(lang: Lang) -> i32 {
+    let Some(home) = agent_home() else {
+        eprintln!(
+            "{}",
+            lang.t("找不到 home 目录。", "Home directory not found.")
+        );
+        return 2;
+    };
+    println!(
+        "{}",
+        lang.t(
+            "本机 agent app 探测（配置目录或命令存在即视为已装）：",
+            "Detected agent apps on this machine (config dir or binary present):"
+        )
+    );
+    for a in AGENTS {
+        let found = agent_detected(a, &home);
+        let skill_path = a
+            .skills_dir
+            .map(|d| join_rel(&home, d).join("vetkit").join("SKILL.md"));
+        let skill_installed = skill_path.as_ref().map(|p| p.is_file()).unwrap_or(false);
+        println!(
+            "  {:<9} {:<12} {}  {}",
+            a.id,
+            a.name,
+            if found {
+                lang.t("[已探测到]", "[detected]")
+            } else {
+                lang.t("[未探测到]", "[not detected]")
+            },
+            if skill_installed {
+                lang.t("vetkit Skill 已装", "vetkit Skill installed")
+            } else {
+                ""
+            }
+        );
+    }
+    println!(
+        "{}",
+        lang.t(
+            "一键安装：vetkit install <claude|codex|cursor|windsurf|gemini>（写入前预览，确认后落盘；--yes 跳过确认，--dry-run 只预览）\n卸载回滚：vetkit uninstall <agent>",
+            "Install: vetkit install <claude|codex|cursor|windsurf|gemini> (preview first; --yes to skip confirm, --dry-run to preview only)\nUninstall: vetkit uninstall <agent>"
+        )
+    );
+    0
+}
+
+fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
+    let Some(home) = agent_home() else {
+        eprintln!(
+            "{}",
+            lang.t("找不到 home 目录。", "Home directory not found.")
+        );
+        return 2;
+    };
+    let skill_path = a
+        .skills_dir
+        .map(|d| join_rel(&home, d).join("vetkit").join("SKILL.md"));
+    let mcp_path = join_rel(&home, a.mcp_file);
+
+    // 先算好 MCP 新内容（原文件坏了就停，绝不覆盖）。
+    let mcp_new: Option<String> = if opts.mcp {
+        let existing = std::fs::read_to_string(&mcp_path).unwrap_or_default();
+        let merged = if a.mcp_kind == "codex-toml" {
+            Ok(merge_codex_toml(&existing))
+        } else {
+            merge_mcp_json(&existing)
+        };
+        match merged {
+            Ok(text) => Some(text),
+            Err(_) => {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        &format!(
+                            "{} 的 MCP 配置 {} 不是合法 JSON 对象，拒绝覆盖。请先修好它再重试（vetkit 没动任何文件）。",
+                            a.name,
+                            mcp_path.display()
+                        ),
+                        &format!(
+                            "{}'s MCP config {} is not a valid JSON object; refusing to overwrite. Fix it first (vetkit changed nothing).",
+                            a.name,
+                            mcp_path.display()
+                        )
+                    )
+                );
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+
+    // 预览（diff 摘要）：只报将写什么、写到哪，不回显原配置的值。
+    println!(
+        "{}",
+        lang.t(
+            &format!("将把 vetkit 装进 {}（{}）：", a.name, a.id),
+            &format!("Installing vetkit into {} ({}):", a.name, a.id)
+        )
+    );
+    if !agent_detected(a, &home) {
+        println!(
+            "{}",
+            lang.t(
+                "  注意：本机没探测到这个 app（无配置目录也无命令），仍按你指定的目标写入，装好 app 后即生效。",
+                "  Note: this app was not detected locally; writing to your chosen target anyway — it takes effect once the app is installed."
+            )
+        );
+    }
+    if opts.skill {
+        if let Some(sp) = &skill_path {
+            println!(
+                "  Skill → {}（{}，{} 字节）",
+                sp.display(),
+                if sp.is_file() {
+                    lang.t(
+                        "覆盖已有，旧文件先备份",
+                        "overwrite, old file backed up first",
+                    )
+                } else {
+                    lang.t("新建", "new file")
+                },
+                SKILL_MD.len()
+            );
+        }
+    }
+    if mcp_new.is_some() {
+        println!(
+            "  MCP   → {}（{}，新增/更新 mcpServers.vetkit 一条，其余配置原样保留）",
+            mcp_path.display(),
+            if mcp_path.is_file() {
+                lang.t(
+                    "合并进已有配置，先备份",
+                    "merge into existing config, backed up first",
+                )
+            } else {
+                lang.t("新建配置文件", "new config file")
+            }
+        );
+        println!("        vetkit = {}", mcp_entry_json().dump());
+    }
+
+    if opts.dry_run {
+        println!(
+            "{}",
+            lang.t(
+                "（--dry-run：只预览，没有写任何文件。）",
+                "(--dry-run: preview only, nothing written.)"
+            )
+        );
+        return 0;
+    }
+    if !opts.yes {
+        use std::io::IsTerminal;
+        if !io::stdin().is_terminal() {
+            println!(
+                "{}",
+                lang.t(
+                    "（非交互环境且未给 --yes：只预览不落盘。确认无误后加 --yes 重跑。）",
+                    "(Non-interactive and no --yes: preview only. Re-run with --yes to apply.)"
+                )
+            );
+            return 0;
+        }
+        print!(
+            "{}",
+            lang.t("确认写入？[y/N] ", "Write these files? [y/N] ")
+        );
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).is_err()
+            || !matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+        {
+            println!(
+                "{}",
+                lang.t("已取消，没写任何文件。", "Cancelled, nothing written.")
+            );
+            return 0;
+        }
+    }
+
+    // 落盘：任一步失败如实报，不假成功。
+    if opts.skill {
+        if let Some(sp) = &skill_path {
+            match write_with_backup(sp, SKILL_MD) {
+                Ok(bak) => {
+                    println!("  ✓ Skill {}", sp.display());
+                    if let Some(b) = bak {
+                        println!("    {} {}", lang.t("旧文件备份：", "backup:"), b.display());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("  ✗ Skill {}: {}", sp.display(), e);
+                    return 1;
+                }
+            }
+        }
+    }
+    if let Some(text) = &mcp_new {
+        match write_with_backup(&mcp_path, text) {
+            Ok(bak) => {
+                println!("  ✓ MCP {}", mcp_path.display());
+                if let Some(b) = bak {
+                    println!("    {} {}", lang.t("原配置备份：", "backup:"), b.display());
+                }
+            }
+            Err(e) => {
+                eprintln!("  ✗ MCP {}: {}", mcp_path.display(), e);
+                return 1;
+            }
+        }
+    }
+    println!(
+        "{}",
+        lang.t(
+            &format!(
+                "完成。重启 {} 后，vetkit Skill 与 MCP 工具即可用；卸载回滚：vetkit uninstall {}",
+                a.name, a.id
+            ),
+            &format!(
+                "Done. Restart {} to pick up the vetkit Skill and MCP tools; roll back with: vetkit uninstall {}",
+                a.name, a.id
+            )
+        )
+    );
+    0
+}
+
+fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
+    let Some(home) = agent_home() else {
+        eprintln!(
+            "{}",
+            lang.t("找不到 home 目录。", "Home directory not found.")
+        );
+        return 2;
+    };
+    let skill_dir = a.skills_dir.map(|d| join_rel(&home, d).join("vetkit"));
+    let mcp_path = join_rel(&home, a.mcp_file);
+    println!(
+        "{}",
+        lang.t(
+            &format!("将从 {} 卸载 vetkit：", a.name),
+            &format!("Uninstalling vetkit from {}:", a.name)
+        )
+    );
+    if let Some(sd) = &skill_dir {
+        println!(
+            "  Skill 目录 {}（仅当确为 vetkit Skill 时删除）",
+            sd.display()
+        );
+    }
+    println!(
+        "  MCP 条目 {} 里的 vetkit 一条（其余配置保留，先备份）",
+        mcp_path.display()
+    );
+    if !yes {
+        use std::io::IsTerminal;
+        if !io::stdin().is_terminal() {
+            println!(
+                "{}",
+                lang.t(
+                    "（非交互且未给 --yes：只预览。加 --yes 执行卸载。）",
+                    "(Non-interactive and no --yes: preview only. Add --yes to uninstall.)"
+                )
+            );
+            return 0;
+        }
+        print!("{}", lang.t("确认卸载？[y/N] ", "Uninstall? [y/N] "));
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).is_err()
+            || !matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+        {
+            println!("{}", lang.t("已取消。", "Cancelled."));
+            return 0;
+        }
+    }
+    if let Some(sd) = &skill_dir {
+        let skill_md = sd.join("SKILL.md");
+        let is_ours = std::fs::read_to_string(&skill_md)
+            .map(|t| t.contains("name: vetkit"))
+            .unwrap_or(false);
+        if is_ours {
+            match std::fs::remove_dir_all(sd) {
+                Ok(()) => println!("  ✓ {}", sd.display()),
+                Err(e) => {
+                    eprintln!("  ✗ {}: {}", sd.display(), e);
+                    return 1;
+                }
+            }
+        } else if sd.exists() {
+            println!(
+                "{}",
+                lang.t(
+                    "  跳过 Skill 目录：里面不是 vetkit 的 SKILL.md，不动它。",
+                    "  Skipped skill dir: not vetkit's SKILL.md, left untouched."
+                )
+            );
+        }
+    }
+    if mcp_path.is_file() {
+        let existing = std::fs::read_to_string(&mcp_path).unwrap_or_default();
+        let removed = if a.mcp_kind == "codex-toml" {
+            remove_codex_toml(&existing)
+        } else {
+            match remove_mcp_json(&existing) {
+                Ok(v) => v,
+                Err(_) => {
+                    eprintln!(
+                        "{}",
+                        lang.t(
+                            "MCP 配置不是合法 JSON，未动它。",
+                            "MCP config is not valid JSON; left untouched."
+                        )
+                    );
+                    return 1;
+                }
+            }
+        };
+        match removed {
+            Some(text) => match write_with_backup(&mcp_path, &text) {
+                Ok(_) => println!("  ✓ MCP {}", mcp_path.display()),
+                Err(e) => {
+                    eprintln!("  ✗ MCP {}: {}", mcp_path.display(), e);
+                    return 1;
+                }
+            },
+            None => println!(
+                "{}",
+                lang.t(
+                    "  MCP 配置里没有 vetkit 条目，无需改。",
+                    "  No vetkit MCP entry present; nothing to change."
+                )
+            ),
+        }
+    }
+    println!(
+        "{}",
+        lang.t(
+            "卸载完成。备份文件（*.vetkit-bak-*）保留，可手动恢复。",
+            "Uninstalled. Backup files (*.vetkit-bak-*) are kept for manual restore."
+        )
+    );
+    0
+}
+
+fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
+    let mut target: Option<&str> = None;
+    let mut opts = InstallOpts {
+        skill: true,
+        mcp: true,
+        dry_run: false,
+        yes: false,
+    };
+    for a in rest {
+        match a.as_str() {
+            "--list" | "list" => return install_list(lang),
+            "--dry-run" => opts.dry_run = true,
+            "--yes" | "-y" => opts.yes = true,
+            "--skill-only" => opts.mcp = false,
+            "--mcp-only" => opts.skill = false,
+            other if !other.starts_with('-') && target.is_none() => target = Some(other),
+            other => {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        &format!("未知参数 `{}`。用法: vetkit {} <claude|codex|cursor|windsurf|gemini> [--skill-only|--mcp-only] [--dry-run] [--yes]；vetkit install --list 看探测结果", other, if uninstall { "uninstall" } else { "install" }),
+                        &format!("Unknown argument `{}`. Usage: vetkit {} <claude|codex|cursor|windsurf|gemini> [--skill-only|--mcp-only] [--dry-run] [--yes]; vetkit install --list to detect", other, if uninstall { "uninstall" } else { "install" })
+                    )
+                );
+                return 2;
+            }
+        }
+    }
+    let Some(target) = target else {
+        return install_list(lang);
+    };
+    let Some(agent) = AGENTS.iter().find(|a| a.id == target) else {
+        eprintln!(
+            "{}",
+            lang.t(
+                &format!("不认识的 agent `{}`，支持：claude / codex / cursor / windsurf / gemini。vetkit install --list 看本机探测。", target),
+                &format!("Unknown agent `{}`; supported: claude / codex / cursor / windsurf / gemini. Run vetkit install --list.", target)
+            )
+        );
+        return 2;
+    };
+    if uninstall {
+        uninstall_agent(lang, agent, opts.yes)
+    } else {
+        install_agent(lang, agent, &opts)
+    }
+}
+
 // ---------------------------------------------------------------- 帮助 help
 
 fn help(lang: Lang) -> String {
@@ -1248,6 +1907,9 @@ vetkit 是聚合层：子命令转发给已安装的独立工具并透传退出�
   vetkit make poster  <文件.gpx> [...]    GPX 竖屏动画海报（routeposter）\n\
   vetkit image meta|batch                 图像网页工具入口（metamop / dragpic-studio，无 CLI）\n\
   vetkit doctor [--json]                  查全部工具安装状态（缺失给安装命令）\n\
+  vetkit install --list                   探测本机 agent app（Claude Code/Codex/Cursor/Windsurf/Gemini）\n\
+  vetkit install <agent> [--yes]          一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载）\n\
+  vetkit uninstall <agent> [--yes]        从指定 agent 卸载 vetkit（回滚）\n\
   vetkit mcp                              单 MCP 服务器（stdio，聚合全部子命令为工具）\n\
   vetkit --help | --version               帮助 / 版本\n\
 \n\
@@ -1282,6 +1944,9 @@ USAGE:\n\
   vetkit make poster  <file.gpx> [...]    GPX vertical animated poster (routeposter)\n\
   vetkit image meta|batch                 image web tools (metamop / dragpic-studio, no CLI)\n\
   vetkit doctor [--json]                  installation status of every tool\n\
+  vetkit install --list                   detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini)\n\
+  vetkit install <agent> [--yes]          one-click install Skill+MCP into an agent (preview/backup/uninstall)\n\
+  vetkit uninstall <agent> [--yes]        remove vetkit from an agent (rollback)\n\
   vetkit mcp                              single MCP server over stdio (all subcommands as tools)\n\
   vetkit --help | --version               help / version\n\
 \n\
@@ -1327,6 +1992,8 @@ fn run(lang: Lang, args: &[String]) -> i32 {
             0
         }
         "doctor" => doctor(lang, rest.iter().any(|a| a == "--json")),
+        "install" => install_cmd(lang, rest, false),
+        "uninstall" => install_cmd(lang, rest, true),
         "mcp" => mcp_server(lang),
         "course" => {
             if rest.is_empty() {
@@ -1507,6 +2174,49 @@ mod tests {
     }
 
     #[test]
+    fn install_merge_mcp_json_preserves_others() {
+        let existing = r#"{"theme":"dark","mcpServers":{"other":{"command":"x","env":{"TOKEN":"secret-canary"}}}}"#;
+        let merged = merge_mcp_json(existing).unwrap();
+        let j = parse_json(&merged).unwrap();
+        assert_eq!(j.get("theme").and_then(|v| v.as_str()), Some("dark"));
+        let servers = j.get("mcpServers").unwrap();
+        assert!(servers.get("other").is_some());
+        assert!(servers.get("vetkit").is_some());
+        // 坏 JSON 拒绝，不覆盖
+        assert!(merge_mcp_json("{oops").is_err());
+        assert!(merge_mcp_json("[1,2]").is_err());
+        // 空文件可新建；卸载只删 vetkit 一条
+        let fresh = merge_mcp_json("").unwrap();
+        let removed = remove_mcp_json(&merged).unwrap().unwrap();
+        let j2 = parse_json(&removed).unwrap();
+        assert!(j2.get("mcpServers").unwrap().get("vetkit").is_none());
+        assert!(j2.get("mcpServers").unwrap().get("other").is_some());
+        assert!(parse_json(&fresh).unwrap().get("mcpServers").is_some());
+    }
+
+    #[test]
+    fn install_codex_toml_roundtrip() {
+        let existing = "model = \"gpt-x\"\n\n[mcp_servers.other]\ncommand = \"y\"\n";
+        let merged = merge_codex_toml(existing);
+        assert!(merged.contains("model = \"gpt-x\""));
+        assert!(merged.contains(CODEX_SECTION));
+        // 重复合并只替换不叠加
+        let merged2 = merge_codex_toml(&merged);
+        assert_eq!(merged2.matches(CODEX_SECTION).count(), 1);
+        let removed = remove_codex_toml(&merged2).unwrap();
+        assert!(!removed.contains("vetkit"));
+        assert!(removed.contains("[mcp_servers.other]"));
+    }
+
+    #[test]
+    fn install_agents_cover_mainstream() {
+        for id in ["claude", "codex", "cursor", "windsurf", "gemini"] {
+            assert!(AGENTS.iter().any(|a| a.id == id), "missing agent {}", id);
+        }
+        assert!(SKILL_MD.contains("name: vetkit"));
+    }
+
+    #[test]
     fn help_mentions_every_subcommand() {
         for lang in [Lang::Zh, Lang::En] {
             let h = help(lang);
@@ -1526,6 +2236,8 @@ mod tests {
                 "image",
                 "doctor",
                 "mcp",
+                "install",
+                "uninstall",
             ] {
                 assert!(h.contains(kw), "help missing {}", kw);
             }

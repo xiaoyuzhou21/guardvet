@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+## v0.3.0 — 2026-12-28
+
+- 一键装进 agent app：`vetkit install --list` 探测本机 Claude Code / Codex / Cursor / Windsurf / Gemini CLI；`vetkit install <agent>` 把主 Skill + MCP 配置一键写入用户指定目标（写入前预览、原配置备份 `*.vetkit-bak-*`、非交互无 `--yes` 只预览、坏 JSON 拒绝覆盖、敏感值不回显）；`vetkit uninstall <agent>` 回滚。App 内新增同功能面板（选 agent → 预览 → 一键安装/卸载）。
+- One-click install into agent apps: detect Claude Code / Codex / Cursor / Windsurf / Gemini CLI, preview, backup, install Skill + MCP, uninstall to roll back. Same panel in the desktop app.
+
 ## v0.2.0 — 2026-12-28
 
 - 全形态入口：可视化 App（Tauri 拖放，中文默认+英文切换，自动识别压缩包/Office/SVG/CSV 分发体检，未签名诚实标注，dmg/setup.exe/deb/AppImage）、主 Skill（`npx skills add xiaoyuzhou21/vetkit`，一个 Skill 调全部工具）、主 MCP 一键接入文档（Claude Code/Codex/Cursor，14 工具，Registry/Glama 备料）、自助下载四入口（App/Skill/MCP/CLI）。
