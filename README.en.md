@@ -1,28 +1,28 @@
-# vetkit — a safety-check toolbox for agents
+# guardvet — a safety-check toolbox for agents
 
-![守验 vetkit](assets/vetkit-wordmark-dark.svg)
+![守验 guardvet](assets/guardvet-wordmark-dark.svg)
 
 **Check before you act.** Three flagships guard three gates: [pipefit](https://github.com/xiaoyuzhou21/pipefit) lints Claude Code / Codex skill packs, [unpackvet](https://github.com/xiaoyuzhou21/unpackvet) vets archives before extraction, and [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub) governs context pollution. Everything else lives behind one entry point — one binary, one MCP server, one routing Skill. Chinese by default, `--lang en` for English. Passing a check is not a safety guarantee; each tool states what it did not check.
 
-> This is xiaoyuzhou21's open-source toolbox, not affiliated with vetkit.dev.
+> Formerly named vetkit, renamed to guardvet on 2026-12-28 (old GitHub links redirect; the old crates.io vetkit package is no longer updated — use `cargo install guardvet`). Not affiliated with vetkit.dev.
 
-## Get vetkit · four ways in, pick one
+## Get guardvet · four ways in, pick one
 
-1. **Visual app (no terminal)** — drag a file, click a button, get the check; it also auto-detects skills/MCP servers installed in your local agent apps for tick-and-check audits with fix suggestions (read-only local scan, MCP listed by name only, secrets never shown). Go to the [Releases page](https://github.com/xiaoyuzhou21/vetkit/releases) and pick the file for your system from the `app-v*` release. **The app is unsigned / not notarized**, so your OS may block the first launch (see the table below) — only download it from this repo's Releases.
-2. **Main Skill (routing playbook for agents)** — teaches an agent which check to run when and how to read exit codes: `npx skills add xiaoyuzhou21/vetkit`. The Skill is only the playbook; the checks themselves run through the CLI and the individual tools.
-3. **Main MCP (tool interface for agents)** — install the CLI below first, then paste this JSON into your MCP config; one server aggregates every tool: `{"mcpServers":{"vetkit":{"command":"vetkit","args":["mcp"]}}}`
-4. **CLI (terminal / scripts / CI)** — one-line script or cargo, then run `vetkit doctor` to see which tools are still missing:
+1. **Visual app (no terminal)** — drag a file, click a button, get the check; it also auto-detects skills/MCP servers installed in your local agent apps for tick-and-check audits with fix suggestions (read-only local scan, MCP listed by name only, secrets never shown). Go to the [Releases page](https://github.com/xiaoyuzhou21/guardvet/releases) and pick the file for your system from the `app-v*` release. **The app is unsigned / not notarized**, so your OS may block the first launch (see the table below) — only download it from this repo's Releases.
+2. **Main Skill (routing playbook for agents)** — teaches an agent which check to run when and how to read exit codes: `npx skills add xiaoyuzhou21/guardvet`. The Skill is only the playbook; the checks themselves run through the CLI and the individual tools.
+3. **Main MCP (tool interface for agents)** — install the CLI below first, then paste this JSON into your MCP config; one server aggregates every tool: `{"mcpServers":{"guardvet":{"command":"guardvet","args":["mcp"]}}}`
+4. **CLI (terminal / scripts / CI)** — one-line script or cargo, then run `guardvet doctor` to see which tools are still missing:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh   # macOS / Linux
-   cargo install vetkit                                                                    # with a Rust toolchain
+   curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/guardvet/main/install.sh | sh   # macOS / Linux
+   cargo install guardvet                                                                    # with a Rust toolchain
    ```
 
-   Windows PowerShell: `irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex`
+   Windows PowerShell: `irm https://raw.githubusercontent.com/xiaoyuzhou21/guardvet/main/install.ps1 | iex`
 
 ### Download table: what each file is for
 
-File names are whatever the `app-v*` release on the [Releases page](https://github.com/xiaoyuzhou21/vetkit/releases) actually lists:
+File names are whatever the `app-v*` release on the [Releases page](https://github.com/xiaoyuzhou21/guardvet/releases) actually lists:
 
 | File | Platform | What it is / how to use it |
 |---|---|---|
@@ -30,64 +30,64 @@ File names are whatever the `app-v*` release on the [Releases page](https://gith
 | `*-setup.exe` | Windows | Visual app installer: double-click and follow the wizard. Unsigned — if SmartScreen blocks it, choose "More info" → "Run anyway" |
 | `*.deb` | Debian / Ubuntu | Visual app system package: `sudo apt install ./<file>.deb` |
 | `*.AppImage` | Other Linux | Visual app portable bundle: `chmod +x <file>.AppImage`, then run it — no install needed |
-| CLI platform archive (`vetkit-*`) | macOS / Linux / Windows | Prebuilt command-line binary: extract it and put `vetkit` on PATH; this is what the one-line script installs |
+| CLI platform archive (`guardvet-*`) | macOS / Linux / Windows | Prebuilt command-line binary: extract it and put `guardvet` on PATH; this is what the one-line script installs |
 | `SHA256SUMS.txt` | All | Checksum file: verify downloads were not altered or corrupted with `sha256sum -c SHA256SUMS.txt` (`shasum -a 256 -c` on macOS) |
 
-> Let your AI install it, one sentence: `Install vetkit for me: curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh, then run vetkit doctor to see which tools are still missing`
+> Let your AI install it, one sentence: `Install guardvet for me: curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/guardvet/main/install.sh | sh, then run guardvet doctor to see which tools are still missing`
 
-vetkit is an **aggregation layer**, not a bundle: subcommands forward to the independently installed tools, passing arguments and exit codes through verbatim. When a tool is missing, vetkit prints a one-line install command instead of pretending to run. Every tool still installs and works on its own; vetkit is just the unified entry.
+guardvet is an **aggregation layer**, not a bundle: subcommands forward to the independently installed tools, passing arguments and exit codes through verbatim. When a tool is missing, guardvet prints a one-line install command instead of pretending to run. Every tool still installs and works on its own; guardvet is just the unified entry.
 
 ## Subcommands
 
 | Subcommand | Forwards to | What it does |
 |---|---|---|
-| `vetkit check archive <file>` | unpackvet | Vet ZIP/TAR/gzip before extraction |
-| `vetkit check office <file>` | sendvet | Check Office files for hidden-data leaks before sending |
-| `vetkit check svg <file>` | svgvet | Security + quality vetting for AI-generated SVG |
-| `vetkit check csv <file>` | mojivet | Chinese CSV mojibake / long-number / formula-injection check (`--fix --out <new>` to fix) |
-| `vetkit audit allow [path]` | allowvet | Audit agent allowlists for silent allows |
-| `vetkit ingest pack\|verify\|...` | ingestvet | Deterministic pack + receipt before feeding files to an agent |
-| `vetkit receipt seal\|verify\|...` | receiptvet | Deterministic receipt ledger (receipt/1) + taint authorization (taint/1) |
-| `vetkit probe run\|batch\|doctor` | probevet | Bounded parallel command runner |
-| `vetkit ctx assert\|query\|scan\|...` | ctxscrub | Context governance ledger |
-| `vetkit course stoploss\|gate\|...` | coursevet | Course-check Skill script |
-| `vetkit make diorama` | dioramafit | Seeded miniature island GLB + preview |
-| `vetkit make poster <file.gpx>` | routeposter | GPX vertical animated SVG poster |
-| `vetkit image meta\|batch` | metamop / dragpic-studio | Image web tools (no CLI; prints where to get them) |
-| `vetkit doctor [--json]` | — | Installation status of every tool |
-| `vetkit install --list` | — | detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini) |
-| `vetkit install <agent> [--yes]` | — | one-click install Skill+MCP into an agent (preview/backup/uninstall) |
-| `vetkit uninstall <agent> [--yes]` | — | remove vetkit from an agent (rollback) |
-| `vetkit mcp` | — | Single MCP server over stdio, all subcommands as tools |
+| `guardvet check archive <file>` | unpackvet | Vet ZIP/TAR/gzip before extraction |
+| `guardvet check office <file>` | sendvet | Check Office files for hidden-data leaks before sending |
+| `guardvet check svg <file>` | svgvet | Security + quality vetting for AI-generated SVG |
+| `guardvet check csv <file>` | mojivet | Chinese CSV mojibake / long-number / formula-injection check (`--fix --out <new>` to fix) |
+| `guardvet audit allow [path]` | allowvet | Audit agent allowlists for silent allows |
+| `guardvet ingest pack\|verify\|...` | ingestvet | Deterministic pack + receipt before feeding files to an agent |
+| `guardvet receipt seal\|verify\|...` | receiptvet | Deterministic receipt ledger (receipt/1) + taint authorization (taint/1) |
+| `guardvet probe run\|batch\|doctor` | probevet | Bounded parallel command runner |
+| `guardvet ctx assert\|query\|scan\|...` | ctxscrub | Context governance ledger |
+| `guardvet course stoploss\|gate\|...` | coursevet | Course-check Skill script |
+| `guardvet make diorama` | dioramafit | Seeded miniature island GLB + preview |
+| `guardvet make poster <file.gpx>` | routeposter | GPX vertical animated SVG poster |
+| `guardvet image meta\|batch` | metamop / dragpic-studio | Image web tools (no CLI; prints where to get them) |
+| `guardvet doctor [--json]` | — | Installation status of every tool |
+| `guardvet install --list` | — | detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini) |
+| `guardvet install <agent> [--yes]` | — | one-click install Skill+MCP into an agent (preview/backup/uninstall) |
+| `guardvet uninstall <agent> [--yes]` | — | remove guardvet from an agent (rollback) |
+| `guardvet mcp` | — | Single MCP server over stdio, all subcommands as tools |
 
 All arguments except `--lang zh|en` (any position, default Chinese; the language is forwarded to every CLI tool, coursevet Skill excepted) pass through verbatim; see each tool's own `--help` for its flags and exit codes. Exit codes are the target tool's own; 127 = tool not installed, 2 = usage error, `doctor` exits 1 when something is missing.
 
-Flagships keep their own repos: [pipefit](https://github.com/xiaoyuzhou21/pipefit) (all-in mainline; descfit merged into pipefit describe), [unpackvet](https://github.com/xiaoyuzhou21/unpackvet), [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub) — also reachable via vetkit subcommands. enclofit is a hardware toy, cut off from this brand. sendvet / allowvet are in maintenance mode, still usable.
+Flagships keep their own repos: [pipefit](https://github.com/xiaoyuzhou21/pipefit) (all-in mainline; descfit merged into pipefit describe), [unpackvet](https://github.com/xiaoyuzhou21/unpackvet), [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub) — also reachable via guardvet subcommands. enclofit is a hardware toy, cut off from this brand. sendvet / allowvet are in maintenance mode, still usable.
 
 ## Install
 
 macOS / Linux (downloads the Release binary, verifies SHA256, installs to `~/.local/bin`, no sudo, no telemetry):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/guardvet/main/install.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/xiaoyuzhou21/guardvet/main/install.ps1 | iex
 ```
 
-With a Rust toolchain: `cargo install vetkit`. Or grab a prebuilt binary from [Releases](https://github.com/xiaoyuzhou21/vetkit/releases), verify `SHA256SUMS.txt`, and put `vetkit` on PATH.
+With a Rust toolchain: `cargo install guardvet`. Or grab a prebuilt binary from [Releases](https://github.com/xiaoyuzhou21/guardvet/releases), verify `SHA256SUMS.txt`, and put `guardvet` on PATH.
 
-Then run `vetkit doctor`.
+Then run `guardvet doctor`.
 
 ## MCP
 
 ```json
 {
   "mcpServers": {
-    "vetkit": { "command": "vetkit", "args": ["mcp"] }
+    "guardvet": { "command": "guardvet", "args": ["mcp"] }
   }
 }
 ```
@@ -96,21 +96,21 @@ Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `che
 
 ## Skill
 
-[`skills/vetkit/SKILL.md`](skills/vetkit/SKILL.md) is the routing playbook for agents: which subcommand for which situation, how to read exit codes, what to do when a tool is missing. Install it with `npx skills add xiaoyuzhou21/vetkit`, or drop it into your agent's skills directory by hand.
+[`skills/guardvet/SKILL.md`](skills/guardvet/SKILL.md) is the routing playbook for agents: which subcommand for which situation, how to read exit codes, what to do when a tool is missing. Install it with `npx skills add xiaoyuzhou21/guardvet`, or drop it into your agent's skills directory by hand.
 
 ## Badge
 
-Projects checked with vetkit may show (it means a check was run, not a safety certification):
+Projects checked with guardvet may show (it means a check was run, not a safety certification):
 
 ```markdown
-[![vetkit checked](https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/assets/badge-vetkit-checked.svg)](https://github.com/xiaoyuzhou21/vetkit)
+[![guardvet checked](https://raw.githubusercontent.com/xiaoyuzhou21/guardvet/main/assets/badge-guardvet-checked.svg)](https://github.com/xiaoyuzhou21/guardvet)
 ```
 
 ## Honest limits
 
-- vetkit embeds no checking logic; check quality is each tool's own. vetkit guarantees routing, exit-code pass-through, and missing-tool guidance.
-- The `image` group is web tools (local-only); vetkit only points to them.
-- `course` is a Skill script (Python 3.9+); vetkit finds it in common skills directories.
+- guardvet embeds no checking logic; check quality is each tool's own. guardvet guarantees routing, exit-code pass-through, and missing-tool guidance.
+- The `image` group is web tools (local-only); guardvet only points to them.
+- `course` is a Skill script (Python 3.9+); guardvet finds it in common skills directories.
 - Zero dependencies, single-file Rust, `#![forbid(unsafe_code)]`.
 
 License: MIT. 中文说明见 [README.md](README.md)。
@@ -119,12 +119,12 @@ License: MIT. 中文说明见 [README.md](README.md)。
 
 Every vet tool publishes its contract as a versioned spec page
 (stable codes, additive-only fields): [docs/specs.md](docs/specs.md)
-is the index, [docs/vetkit-manifest-1.md](docs/vetkit-manifest-1.md)
-is vetkit's own manifest/1 (`doctor --json` inventory plus the
+is the index, [docs/guardvet-manifest-1.md](docs/guardvet-manifest-1.md)
+is guardvet's own manifest/1 (`doctor --json` inventory plus the
 routing/exit-code contract). pipefit's skill-lint/1 also specs
 the score badge (static SVG / shields endpoint JSON) — one line
 in your README.
 
 ## CI templates / pre-commit
 
-Skill lint, archive preflight and context scan in your own pipeline: [examples/ci/](examples/ci/) has GitHub Actions and GitLab CI templates (single gates + all-in-one); copy and adjust paths, no vetkit install needed. Local pre-commit hooks live in each tool repo: [pipefit](https://github.com/xiaoyuzhou21/pipefit/blob/main/docs/pre-commit.md), [unpackvet](https://github.com/xiaoyuzhou21/unpackvet/blob/main/docs/pre-commit.md), [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub/blob/main/docs/pre-commit.md).
+Skill lint, archive preflight and context scan in your own pipeline: [examples/ci/](examples/ci/) has GitHub Actions and GitLab CI templates (single gates + all-in-one); copy and adjust paths, no guardvet install needed. Local pre-commit hooks live in each tool repo: [pipefit](https://github.com/xiaoyuzhou21/pipefit/blob/main/docs/pre-commit.md), [unpackvet](https://github.com/xiaoyuzhou21/unpackvet/blob/main/docs/pre-commit.md), [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub/blob/main/docs/pre-commit.md).

@@ -1,13 +1,13 @@
 #!/bin/sh
-# vetkit installer for macOS/Linux. Short on purpose: read it before piping to sh.
+# guardvet installer for macOS/Linux. Short on purpose: read it before piping to sh.
 # Downloads the latest GitHub Release asset, verifies SHA256 against
 # SHA256SUMS.txt, installs to ~/.local/bin (no sudo, no telemetry).
-# Overrides: VETKIT_VERSION=vX.Y.Z  VETKIT_INSTALL_DIR=/path
+# Overrides: GUARDVET_VERSION=vX.Y.Z  GUARDVET_INSTALL_DIR=/path
 set -eu
-NAME="vetkit"
-REPO="xiaoyuzhou21/vetkit"
+NAME="guardvet"
+REPO="xiaoyuzhou21/guardvet"
 os=$(uname -s); arch=$(uname -m)
-TAG="${VETKIT_VERSION:-}"
+TAG="${GUARDVET_VERSION:-}"
 if [ -z "$TAG" ]; then
   TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}'     "https://github.com/$REPO/releases/latest" | sed 's|.*/tag/||')
 fi
@@ -37,7 +37,7 @@ tar -xzf "$tmp/$asset" -C "$tmp"
 bin=$(find "$tmp" -type f -name "$NAME" | head -n 1)
 [ -n "$bin" ] || { echo "error: binary $NAME not found in $asset" >&2; exit 1; }
 cp "$bin" "$tmp/$NAME.bin" && mv "$tmp/$NAME.bin" "$tmp/$NAME"
-dir="${VETKIT_INSTALL_DIR:-$HOME/.local/bin}"
+dir="${GUARDVET_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$dir"
 install -m 755 "$tmp/$NAME" "$dir/$NAME" 2>/dev/null || { cp "$tmp/$NAME" "$dir/$NAME" && chmod 755 "$dir/$NAME"; }
 echo "Installed: $dir/$NAME"

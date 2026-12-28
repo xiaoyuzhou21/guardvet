@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vetkit · 动手之前，先检查一下</title>
+<title>guardvet · 动手之前，先检查一下</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -18,7 +18,7 @@
       </svg>
     </div>
     <div class="head-text">
-      <h1>vetkit</h1>
+      <h1>guardvet</h1>
       <p class="tagline" data-i18n="tagline">动手之前，先检查一下。</p>
     </div>
     <button id="langBtn" type="button" class="lang" aria-label="Switch language / 切换语言">EN</button>
@@ -31,13 +31,13 @@
       <li><code>.docx .xlsx .pptx</code><span data-i18n="routeOffice">发 Office 文件前查泄漏</span></li>
       <li><code>.svg</code><span data-i18n="routeSvg">AI 生成 SVG 双轴审查</span></li>
       <li><code>.csv .tsv</code><span data-i18n="routeCsv">中文 CSV 乱码 / 长数字 / 公式注入</span></li>
-      <li><code data-i18n="routeDirCode">技能包目录 / SKILL.md</code><span data-i18n="routePipefit">pipefit 独立入口（不在 vetkit 内）</span></li>
+      <li><code data-i18n="routeDirCode">技能包目录 / SKILL.md</code><span data-i18n="routePipefit">pipefit 独立入口（不在 guardvet 内）</span></li>
     </ul>
     <div class="pick-row">
       <button id="pickBtn" type="button" class="pick" data-i18n="pickFile">或者点这里选文件</button>
       <button id="pickDirBtn" type="button" class="pick secondary" data-i18n="pickDir">选技能包目录</button>
     </div>
-    <p class="drop-note" data-i18n="dropNote">只读检查，不会改你的原文件；在本机运行，不上传。vetkit 是聚合入口、不内嵌各工具：工具没装时会如实给出安装命令，绝不假装检查过。</p>
+    <p class="drop-note" data-i18n="dropNote">只读检查，不会改你的原文件；在本机运行，不上传。guardvet 是聚合入口、不内嵌各工具：工具没装时会如实给出安装命令，绝不假装检查过。</p>
   </section>
 
   <p id="status" class="status" role="status" aria-live="polite"></p>
@@ -46,10 +46,10 @@
 
   <section id="doctorPanel" class="doctor" aria-label="工具安装状态">
     <div class="doctor-head">
-      <h2 data-i18n="doctorTitle">工具安装状态（vetkit doctor）</h2>
+      <h2 data-i18n="doctorTitle">工具安装状态（guardvet doctor）</h2>
       <button id="doctorBtn" type="button" class="small" data-i18n="doctorRefresh">重新检查</button>
     </div>
-    <p class="doctor-sub" data-i18n="doctorSub">vetkit 只负责分发，真正干活的是下面这些独立工具。缺哪个，展开就能看到 vetkit 给的安装命令。</p>
+    <p class="doctor-sub" data-i18n="doctorSub">guardvet 只负责分发，真正干活的是下面这些独立工具。缺哪个，展开就能看到 guardvet 给的安装命令。</p>
     <div id="doctorBody"><p class="muted" data-i18n="doctorLoading">正在查询…</p></div>
   </section>
 
@@ -73,7 +73,7 @@
     <div class="doctor-head">
       <h2 data-i18n="installTitle">一键装进你的 agent app</h2>
     </div>
-    <p class="doctor-sub" data-i18n="installSub">选一个 agent app，把 vetkit 主 Skill + MCP 一键写进去。先预览将写什么，确认后才落盘；原配置先备份，可一键卸载回滚。只写你选的那个，不动其它。</p>
+    <p class="doctor-sub" data-i18n="installSub">选一个 agent app，把 guardvet 主 Skill + MCP 一键写进去。先预览将写什么，确认后才落盘；原配置先备份，可一键卸载回滚。只写你选的那个，不动其它。</p>
     <div class="pick-row">
       <select id="agentSelect" aria-label="agent app">
         <option value="claude">Claude Code</option>
@@ -90,7 +90,7 @@
   </section>
 
   <footer class="foot">
-    <p data-i18n="foot1">vetkit 是体检入口，不是杀毒软件；检查通过不等于绝对安全，没查的范围各工具会在报告里明说。</p>
+    <p data-i18n="foot1">guardvet 是体检入口，不是杀毒软件；检查通过不等于绝对安全，没查的范围各工具会在报告里明说。</p>
     <p class="foot-small" data-i18n="footUnsigned">当前构建未做代码签名（没有买证书），第一次打开可能被系统拦一下，这是未签名软件的正常待遇，打开方法见 app/README.md。</p>
     <button id="clearBtn" type="button" class="clear" hidden data-i18n="clear">清空上面的报告</button>
   </footer>

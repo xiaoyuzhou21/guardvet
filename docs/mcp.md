@@ -1,40 +1,40 @@
-# vetkit MCP — 一键接入 / One-server setup
+# guardvet MCP — 一键接入 / One-server setup
 
-守验 vetkit 的主 MCP 服务器：`vetkit mcp`（stdio）把全部子命令聚合
+守验 guardvet 的主 MCP 服务器：`guardvet mcp`（stdio）把全部子命令聚合
 为 **14 个工具**，不用再逐个给每个 vet 工具配 MCP。中文默认，
-配置里加 `--lang en` 切英文。vetkit 是聚合层，不内嵌检查逻辑：
+配置里加 `--lang en` 切英文。guardvet 是聚合层，不内嵌检查逻辑：
 工具调用转发给已安装的独立工具；底层工具没装时返回错误并附
 安装命令，绝不假装检查过。
 
-The vetkit main MCP server: `vetkit mcp` (stdio) aggregates every
+The guardvet main MCP server: `guardvet mcp` (stdio) aggregates every
 subcommand as **14 tools**, so you configure one server instead of
 one per vet tool. Chinese by default; add `--lang en` for English.
-vetkit is an aggregation layer with no checking logic of its own:
+guardvet is an aggregation layer with no checking logic of its own:
 calls forward to the independently installed tools, and a missing
 tool returns an error with its install command — never a fake pass.
 
-## 0. 前置：装 vetkit 本体 / Prerequisite: install vetkit
+## 0. 前置：装 guardvet 本体 / Prerequisite: install guardvet
 
-MCP 配置只负责启动 `vetkit mcp`，二进制要先在 PATH 上：
+MCP 配置只负责启动 `guardvet mcp`，二进制要先在 PATH 上：
 
 ```sh
-cargo install vetkit
-# 或到 https://github.com/xiaoyuzhou21/vetkit/releases 下载预编译包，
-# 对照 SHA256SUMS.txt 校验后把 vetkit 放进 PATH
-vetkit --version
-vetkit doctor   # 哪些底层工具已装、缺的给安装命令；有缺失退出码 1
+cargo install guardvet
+# 或到 https://github.com/xiaoyuzhou21/guardvet/releases 下载预编译包，
+# 对照 SHA256SUMS.txt 校验后把 guardvet 放进 PATH
+guardvet --version
+guardvet doctor   # 哪些底层工具已装、缺的给安装命令；有缺失退出码 1
 ```
 
-The MCP config only launches `vetkit mcp`; the binary must be on
-PATH first (`cargo install vetkit`, or a verified Release download).
-Then run `vetkit doctor` to see which underlying tools are present.
+The MCP config only launches `guardvet mcp`; the binary must be on
+PATH first (`cargo install guardvet`, or a verified Release download).
+Then run `guardvet doctor` to see which underlying tools are present.
 
 > 图形界面启动的客户端（Cursor 等）可能拿不到终端的 PATH。
-> 找不到 `vetkit` 时，把下面配置里的 `"command": "vetkit"` 换成
-> 绝对路径（如 `/Users/you/.cargo/bin/vetkit` 或
-> `C:\\Users\\you\\.cargo\\bin\\vetkit.exe`）。
+> 找不到 `guardvet` 时，把下面配置里的 `"command": "guardvet"` 换成
+> 绝对路径（如 `/Users/you/.cargo/bin/guardvet` 或
+> `C:\\Users\\you\\.cargo\\bin\\guardvet.exe`）。
 >
-> GUI-launched clients may not inherit your shell PATH. If `vetkit`
+> GUI-launched clients may not inherit your shell PATH. If `guardvet`
 > is not found, replace the command with its absolute path.
 
 ## 1. Claude Code
@@ -42,7 +42,7 @@ Then run `vetkit doctor` to see which underlying tools are present.
 一条命令（用户级，所有项目可用）：
 
 ```sh
-claude mcp add --transport stdio --scope user vetkit -- vetkit mcp
+claude mcp add --transport stdio --scope user guardvet -- guardvet mcp
 ```
 
 项目级共享（写进仓根 `.mcp.json`，可提交进 git；团队成员首次
@@ -51,9 +51,9 @@ claude mcp add --transport stdio --scope user vetkit -- vetkit mcp
 ```json
 {
   "mcpServers": {
-    "vetkit": {
+    "guardvet": {
       "type": "stdio",
-      "command": "vetkit",
+      "command": "guardvet",
       "args": ["mcp"]
     }
   }
@@ -61,7 +61,7 @@ claude mcp add --transport stdio --scope user vetkit -- vetkit mcp
 ```
 
 英文输出把 `args` 改为 `["mcp", "--lang", "en"]`。
-验证：`claude mcp list` 应列出 vetkit；会话里让 agent 调
+验证：`claude mcp list` 应列出 guardvet；会话里让 agent 调
 `doctor` 工具，应返回各工具安装状态。
 
 One command for user scope, or commit the `.mcp.json` above for
@@ -72,20 +72,20 @@ project scope. Verify with `claude mcp list` and a `doctor` call.
 一条命令：
 
 ```sh
-codex mcp add vetkit -- vetkit mcp
+codex mcp add guardvet -- guardvet mcp
 ```
 
 或手写配置（个人 `~/.codex/config.toml`；项目级
 `.codex/config.toml` 只在受信任项目里加载）：
 
 ```toml
-[mcp_servers.vetkit]
-command = "vetkit"
+[mcp_servers.guardvet]
+command = "guardvet"
 args = ["mcp"]
 # 英文 / English: args = ["mcp", "--lang", "en"]
 ```
 
-验证：`codex mcp list` 应列出 vetkit；会话里调 `doctor` 复查。
+验证：`codex mcp list` 应列出 guardvet；会话里调 `doctor` 复查。
 
 One command, or the TOML table above in `~/.codex/config.toml`
 (project `.codex/config.toml` loads only for trusted projects).
@@ -98,8 +98,8 @@ Verify with `codex mcp list` and a `doctor` call.
 ```json
 {
   "mcpServers": {
-    "vetkit": {
-      "command": "vetkit",
+    "guardvet": {
+      "command": "guardvet",
       "args": ["mcp"]
     }
   }
@@ -107,11 +107,11 @@ Verify with `codex mcp list` and a `doctor` call.
 ```
 
 英文输出把 `args` 改为 `["mcp", "--lang", "en"]`。
-验证：Cursor 设置的 MCP 页应显示 vetkit 已连接、14 个工具；
+验证：Cursor 设置的 MCP 页应显示 guardvet 已连接、14 个工具；
 让 agent 调 `doctor` 复查底层工具。
 
 Project `.cursor/mcp.json` or global `~/.cursor/mcp.json` with the
-JSON above. Verify in Cursor's MCP settings (vetkit connected,
+JSON above. Verify in Cursor's MCP settings (guardvet connected,
 14 tools) and with a `doctor` call.
 
 ## 4. 工具表 / Tool table（14 个）
@@ -157,47 +157,47 @@ MCP 给 agent 工具，主 Skill 给 agent 规程（何时调哪个、怎么读
 退出码、缺工具怎么办）。推荐两个都装：
 
 ```sh
-npx skills add xiaoyuzhou21/vetkit   # 主 Skill（仓内 skills/vetkit/SKILL.md）
+npx skills add xiaoyuzhou21/guardvet   # 主 Skill（仓内 skills/guardvet/SKILL.md）
 ```
 
 `vetkit-skills` 仓是单工具技能集合（8 个），适合只想要某一个
 工具的深度规程；默认装主 Skill 即可，不要两个仓整包重复装。
 descfit 已合并为 `pipefit describe`；pipefit 是独立主线，
-不在 vetkit 子命令/MCP 里。
+不在 guardvet 子命令/MCP 里。
 
 MCP gives the agent tools; the main Skill gives it the playbook
 (when to call which, how to read exit codes, missing-tool handling).
 Install both. The `vetkit-skills` repo is the per-tool collection —
 prefer the main Skill and avoid installing both packs wholesale.
 descfit merged into `pipefit describe`; pipefit stays independent
-and is not a vetkit subcommand or MCP tool.
+and is not a guardvet subcommand or MCP tool.
 
 ## 6. 提交备料清单：MCP Registry + Glama / Submission checklist
 
 仓内备料已就绪：根目录 `server.json`（Registry 元数据，
-`io.github.xiaoyuzhou21/vetkit`，版本 0.2.0，中英描述，
+`io.github.xiaoyuzhou21/guardvet`，版本 0.2.0，中英描述，
 cargo 包 + `mcp` 参数）、`glama.json`（maintainers +
 同步的版本与中英描述）、本页与 README 的 MCP 段、
-README 里可见的 `mcp-name: io.github.xiaoyuzhou21/vetkit`
+README 里可见的 `mcp-name: io.github.xiaoyuzhou21/guardvet`
 所有权标记行。
 
 Prepared in-repo: `server.json` (registry metadata, version
 0.2.0, bilingual description, cargo package with the `mcp`
 argument), `glama.json` (maintainers plus synced version and
 bilingual descriptions), this page, and the visible
-`mcp-name: io.github.xiaoyuzhou21/vetkit` ownership marker in the
+`mcp-name: io.github.xiaoyuzhou21/guardvet` ownership marker in the
 README (Cargo packages need it as visible text; crates.io strips
 HTML comments).
 
 ### 提交前必须先对齐（不登录也能做）/ Align before submitting
 
-- [ ] vetkit 本体升到 **0.2.0** 并发布：Cargo 版本、crates.io
+- [ ] guardvet 本体升到 **0.2.0** 并发布：Cargo 版本、crates.io
       包、GitHub Release 三处与 `server.json` 的 `version` /
       `packages[0].version` 一致。Registry 校验包版本与
       所有权标记，版本对不上或包未发布都会被拒；
       已发布版本不可改，错了只能发新版。
 - [ ] crates.io 上的 0.2.0 包 README 里带可见的
-      `mcp-name: io.github.xiaoyuzhou21/vetkit` 行
+      `mcp-name: io.github.xiaoyuzhou21/guardvet` 行
       （与 `server.json` 的 `name` 逐字一致）。
 - [ ] 本地验证：`server.json` / `glama.json` JSON 合法；
       `description` ≤ 100 字符（Registry 硬上限）；
@@ -225,8 +225,8 @@ Registry（官方 MCP Registry，仍为 preview，发布前复核其文档）：
 Glama：
 
 1. 打开 Glama 的 MCP servers 页，用 **Add MCP Server** 提交
-   公开仓 `https://github.com/xiaoyuzhou21/vetkit`，
-   填显示名「守验 vetkit」与中英短描述（可直接用
+   公开仓 `https://github.com/xiaoyuzhou21/guardvet`，
+   填显示名「守验 guardvet」与中英短描述（可直接用
    `glama.json` 里的 `descriptionZh` / `descriptionEn`）。
    若已先发布到官方 Registry，也可能被同步收录；
    两种情况都要认领。

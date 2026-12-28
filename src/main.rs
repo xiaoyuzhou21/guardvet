@@ -1,11 +1,11 @@
-//! vetkit — vet 系工具统一入口（聚合层）
+//! guardvet — vet 系工具统一入口（聚合层）
 //!
 //! 一个二进制、一个 MCP 服务器、一个路由 Skill，把已安装的 vet 系工具
-//! 聚合到同一组子命令下。vetkit 本身不内嵌任何检查逻辑：它只做路由，
+//! 聚合到同一组子命令下。guardvet 本身不内嵌任何检查逻辑：它只做路由，
 //! 把参数原样转发给对应的独立工具并透传退出码。工具没装时，给出中文
 //! 一键安装命令，而不是假装能跑。
 //!
-//! vetkit is an aggregation layer only: it routes subcommands to the
+//! guardvet is an aggregation layer only: it routes subcommands to the
 //! independently installed vet tools and passes through their exit codes.
 //! It embeds no checking logic of its own.
 
@@ -42,7 +42,7 @@ impl Lang {
     }
 }
 
-/// 从参数里抽出 vetkit 自己的 --lang zh|en（任意位置），其余原样保留。
+/// 从参数里抽出 guardvet 自己的 --lang zh|en（任意位置），其余原样保留。
 /// 中文是默认语言。返回 Err(()) 表示 --lang 值不合法。
 fn extract_lang(args: &[String]) -> Result<(Lang, Vec<String>), ()> {
     let mut lang = Lang::Zh;
@@ -206,11 +206,11 @@ fn install_hint(t: &Tool, lang: Lang) -> String {
     let mut s = String::new();
     s.push_str(lang.t(
         &format!(
-            "未找到工具 `{}`（{}）。\nvetkit 是聚合入口，不内嵌该工具；请先安装它，任选一种方式：\n",
+            "未找到工具 `{}`（{}）。\nguardvet 是聚合入口，不内嵌该工具；请先安装它，任选一种方式：\n",
             t.bin, t.desc_zh
         ),
         &format!(
-            "Tool `{}` not found ({}).\nvetkit is an aggregation entry point and does not embed it; install it first, any one way:\n",
+            "Tool `{}` not found ({}).\nguardvet is an aggregation entry point and does not embed it; install it first, any one way:\n",
             t.bin, t.desc_en
         ),
     ));
@@ -237,8 +237,8 @@ fn install_hint(t: &Tool, lang: Lang) -> String {
         )
     ));
     s.push_str(lang.t(
-        "装好后跑 `vetkit doctor` 复查全部工具状态。",
-        "Then run `vetkit doctor` to re-check every tool.",
+        "装好后跑 `guardvet doctor` 复查全部工具状态。",
+        "Then run `guardvet doctor` to re-check every tool.",
     ));
     s
 }
@@ -315,7 +315,7 @@ fn inv(bin: &'static str, prefix: &[&str], rest: &[String]) -> Invocation {
     Invocation { bin, argv }
 }
 
-/// 把 vetkit 子命令映射到目标工具调用。Err(()) = 用法错误（调用方打印帮助）。
+/// 把 guardvet 子命令映射到目标工具调用。Err(()) = 用法错误（调用方打印帮助）。
 fn route(args: &[String]) -> Result<Invocation, ()> {
     let (cmd, rest) = args.split_first().ok_or(())?;
     match cmd.as_str() {
@@ -326,7 +326,7 @@ fn route(args: &[String]) -> Result<Invocation, ()> {
                 "office" => Ok(inv("sendvet", &["check"], rest)),
                 "svg" => Ok(inv("svgvet", &["check"], rest)),
                 "csv" => {
-                    // --fix 是 vetkit 侧的开关：转到 mojivet fix（需 --out）。
+                    // --fix 是 guardvet 侧的开关：转到 mojivet fix（需 --out）。
                     if rest.iter().any(|a| a == "--fix") {
                         let rest: Vec<String> =
                             rest.iter().filter(|a| *a != "--fix").cloned().collect();
@@ -473,8 +473,8 @@ fn exec_course(rest: &[String], lang: Lang) -> i32 {
             eprintln!(
                 "{}",
                 lang.t(
-                    "未找到 coursevet（航向体检 Skill：治上下文污染/钻牛角尖/假成功）。\n它以 Skill 形式分发，不是二进制；一键安装（装进 agent 的 skills 目录）：\n  curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh\n装好后 `vetkit course stoploss|gate|scan|init ...` 会自动找到它。\n规程本体见 https://github.com/xiaoyuzhou21/coursevet",
-                    "coursevet not found (course-check Skill against context pollution / rabbit-holing / false success).\nIt ships as a Skill, not a binary; one-line install into your agent's skills dir:\n  curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh\nAfter that, `vetkit course stoploss|gate|scan|init ...` finds it automatically.\nSee https://github.com/xiaoyuzhou21/coursevet",
+                    "未找到 coursevet（航向体检 Skill：治上下文污染/钻牛角尖/假成功）。\n它以 Skill 形式分发，不是二进制；一键安装（装进 agent 的 skills 目录）：\n  curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh\n装好后 `guardvet course stoploss|gate|scan|init ...` 会自动找到它。\n规程本体见 https://github.com/xiaoyuzhou21/coursevet",
+                    "coursevet not found (course-check Skill against context pollution / rabbit-holing / false success).\nIt ships as a Skill, not a binary; one-line install into your agent's skills dir:\n  curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh\nAfter that, `guardvet course stoploss|gate|scan|init ...` finds it automatically.\nSee https://github.com/xiaoyuzhou21/coursevet",
                 )
             );
             127
@@ -609,7 +609,7 @@ fn doctor(lang: Lang, json: bool) -> i32 {
     let rows = doctor_rows(lang);
     let missing = rows.iter().filter(|r| !r.found).count();
     if json {
-        let mut s = String::from("{\"tool\":\"vetkit\",\"version\":\"");
+        let mut s = String::from("{\"tool\":\"guardvet\",\"version\":\"");
         s.push_str(VERSION);
         s.push_str("\",\"tools\":[");
         for (i, r) in rows.iter().enumerate() {
@@ -633,11 +633,11 @@ fn doctor(lang: Lang, json: bool) -> i32 {
             "{}",
             lang.t(
                 &format!(
-                    "vetkit {} · 工具安装状态（聚合入口，不内嵌各工具）",
+                    "guardvet {} · 工具安装状态（聚合入口，不内嵌各工具）",
                     VERSION
                 ),
                 &format!(
-                    "vetkit {} · tool installation status (aggregation entry, tools not embedded)",
+                    "guardvet {} · tool installation status (aggregation entry, tools not embedded)",
                     VERSION
                 ),
             )
@@ -673,8 +673,8 @@ fn doctor(lang: Lang, json: bool) -> i32 {
             println!(
                 "{}",
                 lang.t(
-                    "全部工具就绪。`vetkit --help` 看子命令表。",
-                    "All tools ready. See `vetkit --help` for the subcommand table.",
+                    "全部工具就绪。`guardvet --help` 看子命令表。",
+                    "All tools ready. See `guardvet --help` for the subcommand table.",
                 )
             );
         }
@@ -938,7 +938,7 @@ struct McpTool {
     name: &'static str,
     desc_zh: &'static str,
     desc_en: &'static str,
-    /// 对应的 vetkit 子命令前缀（route 的输入）
+    /// 对应的 guardvet 子命令前缀（route 的输入）
     prefix: &'static [&'static str],
     /// 是否接受 file 参数（check 类）
     file_arg: bool,
@@ -1071,8 +1071,8 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
                 buf,
                 "{}",
                 lang.t(
-                    "两者都是本地处理的网页工具，没有 CLI；vetkit 不假装能在终端里跑它们。",
-                    "Both are local-only web tools with no CLI; vetkit does not pretend to run them in a terminal."
+                    "两者都是本地处理的网页工具，没有 CLI；guardvet 不假装能在终端里跑它们。",
+                    "Both are local-only web tools with no CLI; guardvet does not pretend to run them in a terminal."
                 )
             );
             return (String::from_utf8_lossy(&buf).into_owned(), false);
@@ -1193,7 +1193,7 @@ fn mcp_server(lang: Lang) -> i32 {
                 Some(rpc_result(
                     &id,
                     &format!(
-                        "{{\"protocolVersion\":\"{}\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"vetkit\",\"version\":\"{}\"}}}}",
+                        "{{\"protocolVersion\":\"{}\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"guardvet\",\"version\":\"{}\"}}}}",
                         json_escape(proto),
                         VERSION
                     ),
@@ -1236,14 +1236,14 @@ fn mcp_server(lang: Lang) -> i32 {
 
 // ------------------------------------------------- install 一键装进 agent app
 //
-// `vetkit install <agent>` 把主 Skill + MCP 配置一键写进用户指定的
+// `guardvet install <agent>` 把主 Skill + MCP 配置一键写进用户指定的
 // agent app（Claude Code / Codex / Cursor / Windsurf / Gemini CLI）。
 // 安全规矩：只写用户点名的目标；写入前预览计划（不回显原配置的任何
-// 值，里面可能有密钥）；改动已有文件前先备份（*.vetkit-bak-<时间>）；
-// 非交互且没给 --yes 时只预览不落盘；`vetkit uninstall <agent>` 回滚。
-// Skill 本体随二进制内嵌（skills/vetkit/SKILL.md），不联网。
+// 值，里面可能有密钥）；改动已有文件前先备份（*.guardvet-bak-<时间>）；
+// 非交互且没给 --yes 时只预览不落盘；`guardvet uninstall <agent>` 回滚。
+// Skill 本体随二进制内嵌（skills/guardvet/SKILL.md），不联网。
 
-const SKILL_MD: &str = include_str!("../skills/vetkit/SKILL.md");
+const SKILL_MD: &str = include_str!("../skills/guardvet/SKILL.md");
 
 struct AgentApp {
     id: &'static str,
@@ -1309,8 +1309,8 @@ const AGENTS: &[AgentApp] = &[
 ];
 
 fn agent_home() -> Option<PathBuf> {
-    // VETKIT_HOME 仅供测试/便携场景覆盖 home 根目录。
-    if let Ok(h) = env::var("VETKIT_HOME") {
+    // GUARDVET_HOME 仅供测试/便携场景覆盖 home 根目录；旧名 VETKIT_HOME 兼容。
+    if let Ok(h) = env::var("GUARDVET_HOME").or_else(|_| env::var("VETKIT_HOME")) {
         if !h.is_empty() {
             return Some(PathBuf::from(h));
         }
@@ -1326,12 +1326,12 @@ fn agent_detected(a: &AgentApp, home: &Path) -> bool {
     join_rel(home, a.root).is_dir() || locate(a.bin).is_some()
 }
 
-/// MCP 条目：command 用当前 vetkit 可执行文件的绝对路径（App sidecar
-/// 场景下 PATH 上未必有 vetkit），拿不到才退回裸名。
+/// MCP 条目：command 用当前 guardvet 可执行文件的绝对路径（App sidecar
+/// 场景下 PATH 上未必有 guardvet），拿不到才退回裸名。
 fn mcp_entry_json() -> Json {
     let cmd = env::current_exe()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "vetkit".to_string());
+        .unwrap_or_else(|_| "guardvet".to_string());
     Json::Obj(vec![
         ("command".to_string(), Json::Str(cmd)),
         (
@@ -1370,7 +1370,7 @@ fn json_pretty(v: &Json, indent: usize) -> String {
     }
 }
 
-/// 把 mcpServers.vetkit 并入已有 JSON 文本（保留其它键与顺序）。
+/// 把 mcpServers.guardvet 并入已有 JSON 文本（保留其它键与顺序）。
 /// Err = 原文件不是合法 JSON 对象，拒绝覆盖（不假成功）。
 fn merge_mcp_json(existing: &str) -> Result<String, String> {
     let mut root = if existing.trim().is_empty() {
@@ -1391,10 +1391,10 @@ fn merge_mcp_json(existing: &str) -> Result<String, String> {
         };
         match servers {
             Json::Obj(sp) => {
-                if let Some(slot) = sp.iter_mut().find(|(k, _)| k == "vetkit") {
+                if let Some(slot) = sp.iter_mut().find(|(k, _)| k == "guardvet") {
                     slot.1 = mcp_entry_json();
                 } else {
-                    sp.push(("vetkit".to_string(), mcp_entry_json()));
+                    sp.push(("guardvet".to_string(), mcp_entry_json()));
                 }
             }
             _ => return Err("mcpServers-not-object".to_string()),
@@ -1412,7 +1412,7 @@ fn remove_mcp_json(existing: &str) -> Result<Option<String>, String> {
     if let Json::Obj(pairs) = &mut root {
         if let Some((_, Json::Obj(sp))) = pairs.iter_mut().find(|(k, _)| k == "mcpServers") {
             let before = sp.len();
-            sp.retain(|(k, _)| k != "vetkit");
+            sp.retain(|(k, _)| k != "guardvet");
             removed = sp.len() != before;
         }
     }
@@ -1423,12 +1423,12 @@ fn remove_mcp_json(existing: &str) -> Result<Option<String>, String> {
     })
 }
 
-const CODEX_SECTION: &str = "[mcp_servers.vetkit]";
+const CODEX_SECTION: &str = "[mcp_servers.guardvet]";
 
 fn codex_section_text() -> String {
     let cmd = env::current_exe()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "vetkit".to_string());
+        .unwrap_or_else(|_| "guardvet".to_string());
     format!(
         "{}\ncommand = \"{}\"\nargs = [\"mcp\"]\n",
         CODEX_SECTION,
@@ -1436,7 +1436,7 @@ fn codex_section_text() -> String {
     )
 }
 
-/// Codex config.toml：已有 [mcp_servers.vetkit] 段则整段替换，否则追加。
+/// Codex config.toml：已有 [mcp_servers.guardvet] 段则整段替换，否则追加。
 fn merge_codex_toml(existing: &str) -> String {
     let section = codex_section_text();
     if let Some(start) = existing.find(CODEX_SECTION) {
@@ -1474,7 +1474,11 @@ fn backup_stamp() -> String {
 /// 写文件前备份已有文件，返回备份路径（新建文件无备份）。
 fn backup_if_exists(path: &Path) -> io::Result<Option<PathBuf>> {
     if path.is_file() {
-        let bak = PathBuf::from(format!("{}.vetkit-bak-{}", path.display(), backup_stamp()));
+        let bak = PathBuf::from(format!(
+            "{}.guardvet-bak-{}",
+            path.display(),
+            backup_stamp()
+        ));
         std::fs::copy(path, &bak)?;
         Ok(Some(bak))
     } else {
@@ -1517,7 +1521,7 @@ fn install_list(lang: Lang) -> i32 {
         let found = agent_detected(a, &home);
         let skill_path = a
             .skills_dir
-            .map(|d| join_rel(&home, d).join("vetkit").join("SKILL.md"));
+            .map(|d| join_rel(&home, d).join("guardvet").join("SKILL.md"));
         let skill_installed = skill_path.as_ref().map(|p| p.is_file()).unwrap_or(false);
         println!(
             "  {:<9} {:<12} {}  {}",
@@ -1529,7 +1533,7 @@ fn install_list(lang: Lang) -> i32 {
                 lang.t("[未探测到]", "[not detected]")
             },
             if skill_installed {
-                lang.t("vetkit Skill 已装", "vetkit Skill installed")
+                lang.t("guardvet Skill 已装", "guardvet Skill installed")
             } else {
                 ""
             }
@@ -1538,8 +1542,8 @@ fn install_list(lang: Lang) -> i32 {
     println!(
         "{}",
         lang.t(
-            "一键安装：vetkit install <claude|codex|cursor|windsurf|gemini>（写入前预览，确认后落盘；--yes 跳过确认，--dry-run 只预览）\n卸载回滚：vetkit uninstall <agent>",
-            "Install: vetkit install <claude|codex|cursor|windsurf|gemini> (preview first; --yes to skip confirm, --dry-run to preview only)\nUninstall: vetkit uninstall <agent>"
+            "一键安装：guardvet install <claude|codex|cursor|windsurf|gemini>（写入前预览，确认后落盘；--yes 跳过确认，--dry-run 只预览）\n卸载回滚：guardvet uninstall <agent>",
+            "Install: guardvet install <claude|codex|cursor|windsurf|gemini> (preview first; --yes to skip confirm, --dry-run to preview only)\nUninstall: guardvet uninstall <agent>"
         )
     );
     0
@@ -1555,7 +1559,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     };
     let skill_path = a
         .skills_dir
-        .map(|d| join_rel(&home, d).join("vetkit").join("SKILL.md"));
+        .map(|d| join_rel(&home, d).join("guardvet").join("SKILL.md"));
     let mcp_path = join_rel(&home, a.mcp_file);
 
     // 先算好 MCP 新内容（原文件坏了就停，绝不覆盖）。
@@ -1573,12 +1577,12 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                     "{}",
                     lang.t(
                         &format!(
-                            "{} 的 MCP 配置 {} 不是合法 JSON 对象，拒绝覆盖。请先修好它再重试（vetkit 没动任何文件）。",
+                            "{} 的 MCP 配置 {} 不是合法 JSON 对象，拒绝覆盖。请先修好它再重试（guardvet 没动任何文件）。",
                             a.name,
                             mcp_path.display()
                         ),
                         &format!(
-                            "{}'s MCP config {} is not a valid JSON object; refusing to overwrite. Fix it first (vetkit changed nothing).",
+                            "{}'s MCP config {} is not a valid JSON object; refusing to overwrite. Fix it first (guardvet changed nothing).",
                             a.name,
                             mcp_path.display()
                         )
@@ -1595,8 +1599,8 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     println!(
         "{}",
         lang.t(
-            &format!("将把 vetkit 装进 {}（{}）：", a.name, a.id),
-            &format!("Installing vetkit into {} ({}):", a.name, a.id)
+            &format!("将把 guardvet 装进 {}（{}）：", a.name, a.id),
+            &format!("Installing guardvet into {} ({}):", a.name, a.id)
         )
     );
     if !agent_detected(a, &home) {
@@ -1627,7 +1631,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     }
     if mcp_new.is_some() {
         println!(
-            "  MCP   → {}（{}，新增/更新 mcpServers.vetkit 一条，其余配置原样保留）",
+            "  MCP   → {}（{}，新增/更新 mcpServers.guardvet 一条，其余配置原样保留）",
             mcp_path.display(),
             if mcp_path.is_file() {
                 lang.t(
@@ -1638,7 +1642,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                 lang.t("新建配置文件", "new config file")
             }
         );
-        println!("        vetkit = {}", mcp_entry_json().dump());
+        println!("        guardvet = {}", mcp_entry_json().dump());
     }
 
     if opts.dry_run {
@@ -1715,11 +1719,11 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
         "{}",
         lang.t(
             &format!(
-                "完成。重启 {} 后，vetkit Skill 与 MCP 工具即可用；卸载回滚：vetkit uninstall {}",
+                "完成。重启 {} 后，guardvet Skill 与 MCP 工具即可用；卸载回滚：guardvet uninstall {}",
                 a.name, a.id
             ),
             &format!(
-                "Done. Restart {} to pick up the vetkit Skill and MCP tools; roll back with: vetkit uninstall {}",
+                "Done. Restart {} to pick up the guardvet Skill and MCP tools; roll back with: guardvet uninstall {}",
                 a.name, a.id
             )
         )
@@ -1735,23 +1739,23 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
         );
         return 2;
     };
-    let skill_dir = a.skills_dir.map(|d| join_rel(&home, d).join("vetkit"));
+    let skill_dir = a.skills_dir.map(|d| join_rel(&home, d).join("guardvet"));
     let mcp_path = join_rel(&home, a.mcp_file);
     println!(
         "{}",
         lang.t(
-            &format!("将从 {} 卸载 vetkit：", a.name),
-            &format!("Uninstalling vetkit from {}:", a.name)
+            &format!("将从 {} 卸载 guardvet：", a.name),
+            &format!("Uninstalling guardvet from {}:", a.name)
         )
     );
     if let Some(sd) = &skill_dir {
         println!(
-            "  Skill 目录 {}（仅当确为 vetkit Skill 时删除）",
+            "  Skill 目录 {}（仅当确为 guardvet Skill 时删除）",
             sd.display()
         );
     }
     println!(
-        "  MCP 条目 {} 里的 vetkit 一条（其余配置保留，先备份）",
+        "  MCP 条目 {} 里的 guardvet 一条（其余配置保留，先备份）",
         mcp_path.display()
     );
     if !yes {
@@ -1779,7 +1783,7 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
     if let Some(sd) = &skill_dir {
         let skill_md = sd.join("SKILL.md");
         let is_ours = std::fs::read_to_string(&skill_md)
-            .map(|t| t.contains("name: vetkit"))
+            .map(|t| t.contains("name: guardvet"))
             .unwrap_or(false);
         if is_ours {
             match std::fs::remove_dir_all(sd) {
@@ -1793,8 +1797,8 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
             println!(
                 "{}",
                 lang.t(
-                    "  跳过 Skill 目录：里面不是 vetkit 的 SKILL.md，不动它。",
-                    "  Skipped skill dir: not vetkit's SKILL.md, left untouched."
+                    "  跳过 Skill 目录：里面不是 guardvet 的 SKILL.md，不动它。",
+                    "  Skipped skill dir: not guardvet's SKILL.md, left untouched."
                 )
             );
         }
@@ -1829,8 +1833,8 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
             None => println!(
                 "{}",
                 lang.t(
-                    "  MCP 配置里没有 vetkit 条目，无需改。",
-                    "  No vetkit MCP entry present; nothing to change."
+                    "  MCP 配置里没有 guardvet 条目，无需改。",
+                    "  No guardvet MCP entry present; nothing to change."
                 )
             ),
         }
@@ -1838,8 +1842,8 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
     println!(
         "{}",
         lang.t(
-            "卸载完成。备份文件（*.vetkit-bak-*）保留，可手动恢复。",
-            "Uninstalled. Backup files (*.vetkit-bak-*) are kept for manual restore."
+            "卸载完成。备份文件（*.guardvet-bak-*）保留，可手动恢复。",
+            "Uninstalled. Backup files (*.guardvet-bak-*) are kept for manual restore."
         )
     );
     0
@@ -1865,8 +1869,8 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
                 eprintln!(
                     "{}",
                     lang.t(
-                        &format!("未知参数 `{}`。用法: vetkit {} <claude|codex|cursor|windsurf|gemini> [--skill-only|--mcp-only] [--dry-run] [--yes]；vetkit install --list 看探测结果", other, if uninstall { "uninstall" } else { "install" }),
-                        &format!("Unknown argument `{}`. Usage: vetkit {} <claude|codex|cursor|windsurf|gemini> [--skill-only|--mcp-only] [--dry-run] [--yes]; vetkit install --list to detect", other, if uninstall { "uninstall" } else { "install" })
+                        &format!("未知参数 `{}`。用法: guardvet {} <claude|codex|cursor|windsurf|gemini> [--skill-only|--mcp-only] [--dry-run] [--yes]；guardvet install --list 看探测结果", other, if uninstall { "uninstall" } else { "install" }),
+                        &format!("Unknown argument `{}`. Usage: guardvet {} <claude|codex|cursor|windsurf|gemini> [--skill-only|--mcp-only] [--dry-run] [--yes]; guardvet install --list to detect", other, if uninstall { "uninstall" } else { "install" })
                     )
                 );
                 return 2;
@@ -1880,8 +1884,8 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
         eprintln!(
             "{}",
             lang.t(
-                &format!("不认识的 agent `{}`，支持：claude / codex / cursor / windsurf / gemini。vetkit install --list 看本机探测。", target),
-                &format!("Unknown agent `{}`; supported: claude / codex / cursor / windsurf / gemini. Run vetkit install --list.", target)
+                &format!("不认识的 agent `{}`，支持：claude / codex / cursor / windsurf / gemini。guardvet install --list 看本机探测。", target),
+                &format!("Unknown agent `{}`; supported: claude / codex / cursor / windsurf / gemini. Run guardvet install --list.", target)
             )
         );
         return 2;
@@ -1898,69 +1902,69 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
 fn help(lang: Lang) -> String {
     match lang {
         Lang::Zh => format!(
-            "vetkit {VERSION} — vet 系工具统一入口（一个二进制 + 一个 MCP 服务器 + 一个路由 Skill）\n\
+            "guardvet {VERSION} — vet 系工具统一入口（一个二进制 + 一个 MCP 服务器 + 一个路由 Skill）\n\
 \n\
-vetkit 是聚合层：子命令转发给已安装的独立工具并透传退出码，不内嵌检查逻辑。\n\
-工具没装时给出中文一键安装命令。先跑 `vetkit doctor` 看装了哪些。\n\
+guardvet 是聚合层：子命令转发给已安装的独立工具并透传退出码，不内嵌检查逻辑。\n\
+工具没装时给出中文一键安装命令。先跑 `guardvet doctor` 看装了哪些。\n\
 \n\
 用法:\n\
-  vetkit check archive <文件> [参数...]   解压前体检压缩包（unpackvet）\n\
-  vetkit check office  <文件> [参数...]   发 Office 文件前查泄漏（sendvet）\n\
-  vetkit check svg     <文件> [参数...]   AI 生成 SVG 双轴审查（svgvet）\n\
-  vetkit check csv     <文件> [参数...]   中文 CSV 乱码/长数字/公式注入（mojivet）\n\
-  vetkit check csv     <文件> --fix --out <新文件>   修复写新文件（mojivet fix）\n\
-  vetkit audit allow   [路径] [参数...]   审计 agent 放行白名单（allowvet scan）\n\
-  vetkit ingest  pack|verify|check|...    喂 agent 前打包+回执（ingestvet）\n\
-  vetkit receipt seal|verify|run|...      确定性回执账本+污点授权（receiptvet）\n\
-  vetkit probe   run|batch|doctor ...     有界并行跑命令（probevet）\n\
-  vetkit ctx     assert|query|scan|...    上下文治理账本（ctxscrub）\n\
-  vetkit course  stoploss|gate|scan|init  航向体检 Skill 脚本（coursevet）\n\
-  vetkit make diorama [参数...]           种子生成微缩岛屿（dioramafit）\n\
-  vetkit make poster  <文件.gpx> [...]    GPX 竖屏动画海报（routeposter）\n\
-  vetkit image meta|batch                 图像网页工具入口（metamop / dragpic-studio，无 CLI）\n\
-  vetkit doctor [--json]                  查全部工具安装状态（缺失给安装命令）\n\
-  vetkit install --list                   探测本机 agent app（Claude Code/Codex/Cursor/Windsurf/Gemini）\n\
-  vetkit install <agent> [--yes]          一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载）\n\
-  vetkit uninstall <agent> [--yes]        从指定 agent 卸载 vetkit（回滚）\n\
-  vetkit mcp                              单 MCP 服务器（stdio，聚合全部子命令为工具）\n\
-  vetkit --help | --version               帮助 / 版本\n\
+  guardvet check archive <文件> [参数...]   解压前体检压缩包（unpackvet）\n\
+  guardvet check office  <文件> [参数...]   发 Office 文件前查泄漏（sendvet）\n\
+  guardvet check svg     <文件> [参数...]   AI 生成 SVG 双轴审查（svgvet）\n\
+  guardvet check csv     <文件> [参数...]   中文 CSV 乱码/长数字/公式注入（mojivet）\n\
+  guardvet check csv     <文件> --fix --out <新文件>   修复写新文件（mojivet fix）\n\
+  guardvet audit allow   [路径] [参数...]   审计 agent 放行白名单（allowvet scan）\n\
+  guardvet ingest  pack|verify|check|...    喂 agent 前打包+回执（ingestvet）\n\
+  guardvet receipt seal|verify|run|...      确定性回执账本+污点授权（receiptvet）\n\
+  guardvet probe   run|batch|doctor ...     有界并行跑命令（probevet）\n\
+  guardvet ctx     assert|query|scan|...    上下文治理账本（ctxscrub）\n\
+  guardvet course  stoploss|gate|scan|init  航向体检 Skill 脚本（coursevet）\n\
+  guardvet make diorama [参数...]           种子生成微缩岛屿（dioramafit）\n\
+  guardvet make poster  <文件.gpx> [...]    GPX 竖屏动画海报（routeposter）\n\
+  guardvet image meta|batch                 图像网页工具入口（metamop / dragpic-studio，无 CLI）\n\
+  guardvet doctor [--json]                  查全部工具安装状态（缺失给安装命令）\n\
+  guardvet install --list                   探测本机 agent app（Claude Code/Codex/Cursor/Windsurf/Gemini）\n\
+  guardvet install <agent> [--yes]          一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载）\n\
+  guardvet uninstall <agent> [--yes]        从指定 agent 卸载 guardvet（回滚）\n\
+  guardvet mcp                              单 MCP 服务器（stdio，聚合全部子命令为工具）\n\
+  guardvet --help | --version               帮助 / 版本\n\
 \n\
 全局: --lang zh|en（任意位置，默认中文；全部 CLI 工具都会收到转发）\n\
 参数除 --lang 外原样转发给目标工具，各工具自己的 --help 看完整参数与退出码。\n\
 退出码: 透传目标工具的退出码；工具未安装 127；用法错误 2；doctor 有缺失 1。\n\
 \n\
 不并入: pipefit（独立主线）、descfit（合并 pipefit describe 在途）、\n\
-enclofit（硬件玩具分区）——见 https://github.com/xiaoyuzhou21/vetkit\n"
+enclofit（硬件玩具分区）——见 https://github.com/xiaoyuzhou21/guardvet\n"
         ),
         Lang::En => format!(
-            "vetkit {VERSION} — one entry point for the vet tool family (one binary + one MCP server + one routing Skill)\n\
+            "guardvet {VERSION} — one entry point for the vet tool family (one binary + one MCP server + one routing Skill)\n\
 \n\
-vetkit is an aggregation layer: subcommands forward to the independently\n\
+guardvet is an aggregation layer: subcommands forward to the independently\n\
 installed tools and pass through their exit codes; no checking logic is\n\
 embedded. Missing tools print a one-line install command. Start with\n\
-`vetkit doctor` to see what is installed.\n\
+`guardvet doctor` to see what is installed.\n\
 \n\
 USAGE:\n\
-  vetkit check archive <file> [args...]   vet an archive before extraction (unpackvet)\n\
-  vetkit check office  <file> [args...]   check an Office file before sending (sendvet)\n\
-  vetkit check svg     <file> [args...]   vet AI-generated SVG (svgvet)\n\
-  vetkit check csv     <file> [args...]   Chinese CSV mojibake/long-number/formula (mojivet)\n\
-  vetkit check csv     <file> --fix --out <new>   write a fixed CSV (mojivet fix)\n\
-  vetkit audit allow   [path] [args...]   audit agent allowlists (allowvet scan)\n\
-  vetkit ingest  pack|verify|check|...    pack + receipt before feeding an agent (ingestvet)\n\
-  vetkit receipt seal|verify|run|...      deterministic receipt ledger + taint (receiptvet)\n\
-  vetkit probe   run|batch|doctor ...     bounded parallel command runner (probevet)\n\
-  vetkit ctx     assert|query|scan|...    context governance ledger (ctxscrub)\n\
-  vetkit course  stoploss|gate|scan|init  course-check Skill script (coursevet)\n\
-  vetkit make diorama [args...]           seeded miniature island (dioramafit)\n\
-  vetkit make poster  <file.gpx> [...]    GPX vertical animated poster (routeposter)\n\
-  vetkit image meta|batch                 image web tools (metamop / dragpic-studio, no CLI)\n\
-  vetkit doctor [--json]                  installation status of every tool\n\
-  vetkit install --list                   detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini)\n\
-  vetkit install <agent> [--yes]          one-click install Skill+MCP into an agent (preview/backup/uninstall)\n\
-  vetkit uninstall <agent> [--yes]        remove vetkit from an agent (rollback)\n\
-  vetkit mcp                              single MCP server over stdio (all subcommands as tools)\n\
-  vetkit --help | --version               help / version\n\
+  guardvet check archive <file> [args...]   vet an archive before extraction (unpackvet)\n\
+  guardvet check office  <file> [args...]   check an Office file before sending (sendvet)\n\
+  guardvet check svg     <file> [args...]   vet AI-generated SVG (svgvet)\n\
+  guardvet check csv     <file> [args...]   Chinese CSV mojibake/long-number/formula (mojivet)\n\
+  guardvet check csv     <file> --fix --out <new>   write a fixed CSV (mojivet fix)\n\
+  guardvet audit allow   [path] [args...]   audit agent allowlists (allowvet scan)\n\
+  guardvet ingest  pack|verify|check|...    pack + receipt before feeding an agent (ingestvet)\n\
+  guardvet receipt seal|verify|run|...      deterministic receipt ledger + taint (receiptvet)\n\
+  guardvet probe   run|batch|doctor ...     bounded parallel command runner (probevet)\n\
+  guardvet ctx     assert|query|scan|...    context governance ledger (ctxscrub)\n\
+  guardvet course  stoploss|gate|scan|init  course-check Skill script (coursevet)\n\
+  guardvet make diorama [args...]           seeded miniature island (dioramafit)\n\
+  guardvet make poster  <file.gpx> [...]    GPX vertical animated poster (routeposter)\n\
+  guardvet image meta|batch                 image web tools (metamop / dragpic-studio, no CLI)\n\
+  guardvet doctor [--json]                  installation status of every tool\n\
+  guardvet install --list                   detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini)\n\
+  guardvet install <agent> [--yes]          one-click install Skill+MCP into an agent (preview/backup/uninstall)\n\
+  guardvet uninstall <agent> [--yes]        remove guardvet from an agent (rollback)\n\
+  guardvet mcp                              single MCP server over stdio (all subcommands as tools)\n\
+  guardvet --help | --version               help / version\n\
 \n\
 Global: --lang zh|en (any position, default Chinese; forwarded to tools that accept it).\n\
 All other arguments pass through verbatim; see each tool's own --help for\n\
@@ -1969,7 +1973,7 @@ installed; 2 usage error; doctor exits 1 when something is missing.\n\
 \n\
 Not merged in: pipefit (independent mainline), descfit (merging into\n\
 pipefit describe), enclofit (hardware-toy corner). See\n\
-https://github.com/xiaoyuzhou21/vetkit\n"
+https://github.com/xiaoyuzhou21/guardvet\n"
         ),
     }
 }
@@ -2000,7 +2004,7 @@ fn run(lang: Lang, args: &[String]) -> i32 {
             0
         }
         "--version" | "-V" | "version" => {
-            println!("vetkit {}", VERSION);
+            println!("guardvet {}", VERSION);
             0
         }
         "doctor" => doctor(lang, rest.iter().any(|a| a == "--json")),
@@ -2012,8 +2016,8 @@ fn run(lang: Lang, args: &[String]) -> i32 {
                 eprintln!(
                     "{}",
                     lang.t(
-                        "用法: vetkit course stoploss|gate|scan|init [参数...]（coursevet 航向体检）",
-                        "Usage: vetkit course stoploss|gate|scan|init [args...] (coursevet)",
+                        "用法: guardvet course stoploss|gate|scan|init [参数...]（coursevet 航向体检）",
+                        "Usage: guardvet course stoploss|gate|scan|init [args...] (coursevet)",
                     )
                 );
                 2
@@ -2193,15 +2197,15 @@ mod tests {
         assert_eq!(j.get("theme").and_then(|v| v.as_str()), Some("dark"));
         let servers = j.get("mcpServers").unwrap();
         assert!(servers.get("other").is_some());
-        assert!(servers.get("vetkit").is_some());
+        assert!(servers.get("guardvet").is_some());
         // 坏 JSON 拒绝，不覆盖
         assert!(merge_mcp_json("{oops").is_err());
         assert!(merge_mcp_json("[1,2]").is_err());
-        // 空文件可新建；卸载只删 vetkit 一条
+        // 空文件可新建；卸载只删 guardvet 一条
         let fresh = merge_mcp_json("").unwrap();
         let removed = remove_mcp_json(&merged).unwrap().unwrap();
         let j2 = parse_json(&removed).unwrap();
-        assert!(j2.get("mcpServers").unwrap().get("vetkit").is_none());
+        assert!(j2.get("mcpServers").unwrap().get("guardvet").is_none());
         assert!(j2.get("mcpServers").unwrap().get("other").is_some());
         assert!(parse_json(&fresh).unwrap().get("mcpServers").is_some());
     }
@@ -2216,7 +2220,7 @@ mod tests {
         let merged2 = merge_codex_toml(&merged);
         assert_eq!(merged2.matches(CODEX_SECTION).count(), 1);
         let removed = remove_codex_toml(&merged2).unwrap();
-        assert!(!removed.contains("vetkit"));
+        assert!(!removed.contains("guardvet"));
         assert!(removed.contains("[mcp_servers.other]"));
     }
 
@@ -2225,7 +2229,7 @@ mod tests {
         for id in ["claude", "codex", "cursor", "windsurf", "gemini"] {
             assert!(AGENTS.iter().any(|a| a.id == id), "missing agent {}", id);
         }
-        assert!(SKILL_MD.contains("name: vetkit"));
+        assert!(SKILL_MD.contains("name: guardvet"));
     }
 
     #[test]

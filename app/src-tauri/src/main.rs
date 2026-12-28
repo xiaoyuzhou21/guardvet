@@ -1,18 +1,18 @@
-//! vetkit desktop app — a thin, honest shell around the vetkit CLI.
+//! guardvet desktop app — a thin, honest shell around the guardvet CLI.
 //!
 //! The GUI does three things:
 //!   1. let the user drop (or pick) a file / skill directory,
-//!   2. classify it by extension and run the bundled `vetkit` CLI
-//!      sidecar as `vetkit check <archive|office|svg|csv> <file>
+//!   2. classify it by extension and run the bundled `guardvet` CLI
+//!      sidecar as `guardvet check <archive|office|svg|csv> <file>
 //!      --json --lang <zh|en>`, handing stdout/stderr/exit code to
 //!      the frontend for display, and
-//!   3. run `vetkit doctor --json` for the tool-installation panel.
+//!   3. run `guardvet doctor --json` for the tool-installation panel.
 //!
-//! vetkit is an aggregator: it embeds none of the vet tools. If the
-//! target tool is not installed, vetkit exits 127 and prints install
+//! guardvet is an aggregator: it embeds none of the vet tools. If the
+//! target tool is not installed, guardvet exits 127 and prints install
 //! commands; the UI shows those verbatim and never pretends a check
 //! happened. Skill directories / SKILL.md belong to pipefit, an
-//! independent flagship that is deliberately NOT part of vetkit —
+//! independent flagship that is deliberately NOT part of guardvet —
 //! the UI says so and shows the pipefit command instead of running
 //! anything. This process never opens the user's file itself, never
 //! writes to it, and never talks to the network.
@@ -59,27 +59,27 @@ struct DoctorResult {
 
 fn sidecar_file_name() -> &'static str {
     if cfg!(windows) {
-        "vetkit.exe"
+        "guardvet.exe"
     } else {
-        "vetkit"
+        "guardvet"
     }
 }
 
 /// Places the CLI binary might legitimately be, best first.
 /// Same layout as the sendvet sample app:
-/// 1. `VETKIT_BIN` env var (developer override, handy in `tauri dev`).
+/// 1. `GUARDVET_BIN` env var (developer override, handy in `tauri dev`).
 /// 2. Next to this executable — where Tauri's `externalBin` sidecar
 ///    lands in every bundle format. The GUI binary is named
-///    `vetkit-app` precisely so this file can keep the CLI's own
+///    `guardvet-app` precisely so this file can keep the CLI's own
 ///    name without colliding.
 /// 3. `binaries/` next to the executable (some dev layouts).
 /// 4. Development fallback: a CLI built at the repository root,
-///    `<repo>/target/release/vetkit`, found by walking ancestors
+///    `<repo>/target/release/guardvet`, found by walking ancestors
 ///    of a dev binary under `app/src-tauri/target/<profile>/`.
 fn sidecar_candidates() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
 
-    if let Ok(p) = std::env::var("VETKIT_BIN") {
+    if let Ok(p) = std::env::var("GUARDVET_BIN") {
         let p = p.trim();
         if !p.is_empty() {
             out.push(PathBuf::from(p));
@@ -136,16 +136,16 @@ fn resolve_sidecar() -> Result<PathBuf, String> {
         .collect::<Vec<_>>()
         .join("\n  ");
     Err(format!(
-        "找不到打包的 vetkit 检查程序（sidecar），没法体检。\n\
+        "找不到打包的 guardvet 检查程序（sidecar），没法体检。\n\
          如果你是自己从源码构建的，先在仓库根目录 cargo build --release，\
-         再按 app/README.md 把 CLI 复制成 src-tauri/binaries/vetkit-<target-triple>。\n\
+         再按 app/README.md 把 CLI 复制成 src-tauri/binaries/guardvet-<target-triple>。\n\
          找过这些位置：\n  {tried}"
     ))
 }
 
 /// Classify a dropped/picked path. Directories and SKILL.md go to
 /// pipefit (independent, not run here); known extensions map to
-/// `vetkit check <kind>`; anything else is honestly "unknown".
+/// `guardvet check <kind>`; anything else is honestly "unknown".
 fn classify(path: &Path, is_dir: bool) -> &'static str {
     if is_dir {
         return "skill";
@@ -204,7 +204,7 @@ fn run_sidecar(bin: &Path, args: &[&str]) -> Result<RunOutput, String> {
     let output = Command::new(bin)
         .args(args)
         .output()
-        .map_err(|e| format!("启动 vetkit 检查程序失败：{}（{e}）", bin.display()))?;
+        .map_err(|e| format!("启动 guardvet 检查程序失败：{}（{e}）", bin.display()))?;
     Ok(RunOutput {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -262,7 +262,7 @@ fn check_path_blocking(path: String, lang: String) -> Result<CheckResult, String
             return Ok(CheckResult {
                 path,
                 kind: kind.to_string(),
-                command: "vetkit 内置安检引擎（App 内直接检查）".to_string(),
+                command: "guardvet 内置安检引擎（App 内直接检查）".to_string(),
                 stdout: serde_json::to_string_pretty(&report).unwrap_or_default(),
                 stderr: String::new(),
                 exit_code: Some(exit_code),
@@ -274,7 +274,7 @@ fn check_path_blocking(path: String, lang: String) -> Result<CheckResult, String
             return Ok(CheckResult {
                 path,
                 kind: kind.to_string(),
-                command: "vetkit 内置安检引擎（App 内直接检查）".to_string(),
+                command: "guardvet 内置安检引擎（App 内直接检查）".to_string(),
                 stdout: String::new(),
                 stderr: e,
                 exit_code: Some(2),
@@ -287,7 +287,7 @@ fn check_path_blocking(path: String, lang: String) -> Result<CheckResult, String
     let bin = resolve_sidecar()?;
     #[allow(unreachable_code)]
     let command = format!(
-        "vetkit check {kind} {} --json --lang {lang}",
+        "guardvet check {kind} {} --json --lang {lang}",
         display_path(&path)
     );
 
@@ -354,7 +354,7 @@ async fn doctor(lang: String) -> Result<DoctorResult, String> {
         .map_err(|e| format!("doctor 任务意外中断：{e}"))?
 }
 
-/// Native open-file dialog, filtered to the formats vetkit routes.
+/// Native open-file dialog, filtered to the formats guardvet routes.
 /// The filter is a convenience, not a security boundary — dropped
 /// files bypass it and classification + the CLI still validate.
 #[tauri::command]
@@ -364,7 +364,7 @@ async fn pick_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
             .file()
             .set_title("选一个要体检的文件 / Pick a file to check")
             .add_filter(
-                "vetkit 可分发的文件",
+                "guardvet 可分发的文件",
                 &[
                     "zip", "tar", "gz", "tgz", "docx", "xlsx", "pptx", "docm", "xlsm", "pptm",
                     "svg", "csv", "tsv", "md",
@@ -379,14 +379,14 @@ async fn pick_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
     match picked {
         Some(tauri_plugin_dialog::FilePath::Path(p)) => Ok(Some(p.to_string_lossy().into_owned())),
         Some(tauri_plugin_dialog::FilePath::Url(u)) => Err(format!(
-            "选到的是一个链接而不是本地文件，vetkit 只检查本地文件：{u}"
+            "选到的是一个链接而不是本地文件，guardvet 只检查本地文件：{u}"
         )),
         None => Ok(None),
     }
 }
 
 /// Native open-folder dialog (skill packs — routed to the pipefit
-/// explanation, since pipefit is not part of vetkit).
+/// explanation, since pipefit is not part of guardvet).
 #[tauri::command]
 async fn pick_dir(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -408,7 +408,7 @@ async fn pick_dir(app: tauri::AppHandle) -> Result<Option<String>, String> {
 }
 
 /// One-click install into a user-chosen agent app, via the CLI
-/// sidecar (`vetkit install <agent> --dry-run|--yes`). The CLI owns
+/// sidecar (`guardvet install <agent> --dry-run|--yes`). The CLI owns
 /// all safety rules: preview first, backup before overwrite, only
 /// the named target is touched. `action` is preview|install|uninstall.
 fn install_agent_blocking(agent: String, action: String, lang: String) -> Result<DoctorResult, String> {
@@ -527,19 +527,19 @@ fn main() {
             if let WindowEvent::DragDrop(drag) = event {
                 match drag {
                     DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
-                        let _ = window.emit("vetkit://drag-state", true);
+                        let _ = window.emit("guardvet://drag-state", true);
                     }
                     DragDropEvent::Leave => {
-                        let _ = window.emit("vetkit://drag-state", false);
+                        let _ = window.emit("guardvet://drag-state", false);
                     }
                     DragDropEvent::Drop { paths, .. } => {
-                        let _ = window.emit("vetkit://drag-state", false);
+                        let _ = window.emit("guardvet://drag-state", false);
                         let paths: Vec<String> = paths
                             .iter()
                             .map(|p| p.to_string_lossy().into_owned())
                             .collect();
                         if !paths.is_empty() {
-                            let _ = window.emit("vetkit://path-dropped", paths);
+                            let _ = window.emit("guardvet://path-dropped", paths);
                         }
                     }
                     _ => {}
@@ -547,5 +547,5 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running vetkit app");
+        .expect("error while running guardvet app");
 }

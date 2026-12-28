@@ -1,20 +1,20 @@
-# vetkit installer for Windows PowerShell. Read it before piping to iex.
+# guardvet installer for Windows PowerShell. Read it before piping to iex.
 # Downloads the latest GitHub Release asset, verifies SHA256 against
-# SHA256SUMS.txt, installs to %LOCALAPPDATA%\Programs\vetkit (no admin,
+# SHA256SUMS.txt, installs to %LOCALAPPDATA%\Programs\guardvet (no admin,
 # no telemetry) and adds that folder to your user PATH.
 $ErrorActionPreference = "Stop"
-$Name = "vetkit"; $Repo = "xiaoyuzhou21/vetkit"
+$Name = "guardvet"; $Repo = "xiaoyuzhou21/guardvet"
 if ($env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
   throw "error: only Windows x86_64 prebuilt binaries are published; see https://github.com/$Repo/releases"
 }
-$tag = $env:VETKIT_VERSION
+$tag = $env:GUARDVET_VERSION
 if (-not $tag) {
   $resp = Invoke-WebRequest "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
   $tag = ($resp.Headers.Location -split '/tag/')[-1]
 }
 $asset = "$Name-$tag-x86_64-pc-windows-msvc.zip"
 $base = "https://github.com/$Repo/releases/download/$tag"
-$tmp = Join-Path $env:TEMP ("vetkit-install-" + [guid]::NewGuid())
+$tmp = Join-Path $env:TEMP ("guardvet-install-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
   Write-Host "Downloading $asset ($tag) ..."

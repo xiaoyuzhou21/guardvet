@@ -30,7 +30,7 @@ jobs:
         shell: bash
         run: |
           cargo build
-          bin=./target/debug/vetkit
+          bin=./target/debug/guardvet
           [ -f "$bin.exe" ] && bin="$bin.exe"
           help_out="$("$bin" --help)"
           case "$help_out" in *统一入口*) ;; *) echo "zh help missing 统一入口"; exit 1;; esac

@@ -1,20 +1,20 @@
 [package]
-name = "vetkit-app"
-version = "0.3.2"
+name = "guardvet-app"
+version = "0.4.0"
 edition = "2021"
-description = "vetkit 桌面版：拖文件进来，按扩展名自动分发给 vet 系工具只读体检（聚合入口，不内嵌各工具）"
+description = "guardvet 桌面版：拖文件进来，按扩展名自动分发给 vet 系工具只读体检（聚合入口，不内嵌各工具）"
 license = "MIT"
-repository = "https://github.com/xiaoyuzhou21/vetkit"
+repository = "https://github.com/xiaoyuzhou21/guardvet"
 
 # This crate is its own workspace root so it never joins (or disturbs)
 # the CLI crate at the repository root.
 [workspace]
 
-# The GUI binary is deliberately NOT called "vetkit": the bundled CLI
+# The GUI binary is deliberately NOT called "guardvet": the bundled CLI
 # sidecar is, and the two sit side by side in the installed app.
 # tauri.conf.json pins the same name via "mainBinaryName".
 [[bin]]
-name = "vetkit-app"
+name = "guardvet-app"
 path = "src/main.rs"
 
 [build-dependencies]

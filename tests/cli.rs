@@ -5,12 +5,12 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-fn vetkit() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_vetkit"))
+fn guardvet() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_guardvet"))
 }
 
 fn run(args: &[&str]) -> (i32, String, String) {
-    let out = vetkit().args(args).output().expect("run vetkit");
+    let out = guardvet().args(args).output().expect("run guardvet");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -21,13 +21,13 @@ fn run(args: &[&str]) -> (i32, String, String) {
 /// 一个空 HOME + 空 PATH 的环境：保证所有工具都“未安装”。
 fn run_isolated(args: &[&str]) -> (i32, String, String) {
     let home = temp_dir("home");
-    let out = vetkit()
+    let out = guardvet()
         .args(args)
-        .env("PATH", "/nonexistent-vetkit-test")
+        .env("PATH", "/nonexistent-guardvet-test")
         .env("HOME", &home)
         .env_remove("USERPROFILE")
         .output()
-        .expect("run vetkit isolated");
+        .expect("run guardvet isolated");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -37,7 +37,7 @@ fn run_isolated(args: &[&str]) -> (i32, String, String) {
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "vetkit-test-{}-{}-{}",
+        "guardvet-test-{}-{}-{}",
         tag,
         std::process::id(),
         std::time::SystemTime::now()
@@ -65,7 +65,7 @@ fn version() {
     let (code, out, _) = run(&["--version"]);
     assert_eq!(code, 0);
     assert!(
-        out.starts_with(&format!("vetkit {}", env!("CARGO_PKG_VERSION"))),
+        out.starts_with(&format!("guardvet {}", env!("CARGO_PKG_VERSION"))),
         "{}",
         out
     );
@@ -117,7 +117,7 @@ fn forwards_args_and_exit_code() {
     std::fs::write(&fake, "#!/bin/sh\necho \"fake-svgvet:$*\"\nexit 3\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = temp_dir("home2");
-    let out = vetkit()
+    let out = guardvet()
         .args(["check", "svg", "a.svg", "--json"])
         .env("PATH", &dir)
         .env("HOME", &home)
@@ -142,7 +142,7 @@ fn forwards_lang_to_lang_capable_tool() {
     std::fs::write(&fake, "#!/bin/sh\necho \"fake-unpackvet:$*\"\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = temp_dir("home3");
-    let out = vetkit()
+    let out = guardvet()
         .args(["check", "archive", "a.zip"])
         .env("PATH", &dir)
         .env("HOME", &home)
@@ -161,9 +161,9 @@ fn forwards_lang_to_lang_capable_tool() {
 #[test]
 fn mcp_initialize_list_and_call_doctor() {
     let home = temp_dir("mcphome");
-    let mut child = vetkit()
+    let mut child = guardvet()
         .arg("mcp")
-        .env("PATH", "/nonexistent-vetkit-test")
+        .env("PATH", "/nonexistent-guardvet-test")
         .env("HOME", &home)
         .env_remove("USERPROFILE")
         .stdin(Stdio::piped())
@@ -199,7 +199,7 @@ fn mcp_initialize_list_and_call_doctor() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 4, "one reply per request: {}", stdout);
-    assert!(lines[0].contains("\"name\":\"vetkit\""), "{}", lines[0]);
+    assert!(lines[0].contains("\"name\":\"guardvet\""), "{}", lines[0]);
     assert!(lines[1].contains("\"check_archive\""), "{}", lines[1]);
     assert!(lines[1].contains("\"make_poster\""), "{}", lines[1]);
     // doctor：工具全缺失 → isError true 且带安装命令
@@ -211,7 +211,7 @@ fn mcp_initialize_list_and_call_doctor() {
 }
 
 /// 2026-12-28 注册表同步：svgvet/mojivet/ingestvet/routeposter 补齐
-/// --lang 后，vetkit 必须把语言转发给这四个工具（此前漏转发，
+/// --lang 后，guardvet 必须把语言转发给这四个工具（此前漏转发，
 /// 英文 locale 下 `--lang zh` 对它们无效）。
 #[cfg(unix)]
 #[test]
@@ -243,7 +243,7 @@ fn forwards_lang_to_newly_bilingual_tools() {
         ),
     ];
     for (args, want) in cases {
-        let out = vetkit()
+        let out = guardvet()
             .args(*args)
             .env("PATH", &dir)
             .env("HOME", &home)
@@ -266,7 +266,7 @@ fn mcp_does_not_duplicate_lang() {
     std::fs::write(&fake, "#!/bin/sh\necho \"fake-ingestvet:$*\"\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = temp_dir("home-mcp-lang");
-    let mut child = vetkit()
+    let mut child = guardvet()
         .arg("mcp")
         .env("PATH", &dir)
         .env("HOME", &home)

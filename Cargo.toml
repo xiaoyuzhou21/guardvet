@@ -1,18 +1,18 @@
 [package]
-name = "vetkit"
-version = "0.3.2"
+name = "guardvet"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.74"
 description = "vet 系工具统一入口：一个二进制聚合 unpackvet/sendvet/svgvet/mojivet/allowvet/ingestvet/receiptvet/probevet/ctxscrub/coursevet/dioramafit/routeposter，单 MCP 服务器 + 路由 Skill，中文默认 | One entry point for the vet tool family: a single CLI + MCP server routing to the installed vet tools, bilingual zh/en."
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/xiaoyuzhou21/vetkit"
-homepage = "https://github.com/xiaoyuzhou21/vetkit"
+repository = "https://github.com/xiaoyuzhou21/guardvet"
+homepage = "https://github.com/xiaoyuzhou21/guardvet"
 keywords = ["cli", "agent", "mcp", "vet", "toolkit"]
 categories = ["command-line-utilities"]
 
 [[bin]]
-name = "vetkit"
+name = "guardvet"
 path = "src/main.rs"
 
 [dependencies]

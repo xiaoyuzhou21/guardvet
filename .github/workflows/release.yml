@@ -78,9 +78,9 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME}"
-          name="vetkit-${version}-${{ matrix.target }}"
+          name="guardvet-${version}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
-          bin="target/${{ matrix.target }}/release/vetkit"
+          bin="target/${{ matrix.target }}/release/guardvet"
           [ -f "${bin}.exe" ] && bin="${bin}.exe"
           cp "${bin}" "dist/${name}/"
           cp README.md README.en.md LICENSE "dist/${name}/"
@@ -100,7 +100,7 @@ jobs:
           cat "${archive}.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: vetkit-${{ matrix.target }}
+          name: guardvet-${{ matrix.target }}
           path: |
             dist/*.tar.gz
             dist/*.zip
@@ -153,11 +153,11 @@ jobs:
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
           mkdir -p app/src-tauri/binaries
-          cp "target/release/vetkit${ext}" \
-             "app/src-tauri/binaries/vetkit-${triple}${ext}"
-          chmod +x "app/src-tauri/binaries/vetkit-${triple}${ext}" || true
+          cp "target/release/guardvet${ext}" \
+             "app/src-tauri/binaries/guardvet-${triple}${ext}"
+          chmod +x "app/src-tauri/binaries/guardvet-${triple}${ext}" || true
           ls -la app/src-tauri/binaries
-          "app/src-tauri/binaries/vetkit-${triple}${ext}" --version
+          "app/src-tauri/binaries/guardvet-${triple}${ext}" --version
       - name: Install Tauri CLI v2 (npm)
         shell: bash
         run: |
@@ -175,7 +175,7 @@ jobs:
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: vetkit-app-${{ matrix.os }}
+          name: guardvet-app-${{ matrix.os }}
           path: |
             app/src-tauri/target/release/bundle/**/*.dmg
             app/src-tauri/target/release/bundle/**/*.msi
@@ -215,12 +215,12 @@ jobs:
           # RELEASE GATE: incomplete asset set fails the workflow;
           # a partial page must never be reported as a finished release.
           fail=0
-          for pat in "vetkit-$TAG-x86_64-unknown-linux-gnu.tar.gz" "vetkit-$TAG-aarch64-unknown-linux-gnu.tar.gz" "vetkit-$TAG-x86_64-apple-darwin.tar.gz" "vetkit-$TAG-aarch64-apple-darwin.tar.gz" "vetkit-$TAG-x86_64-pc-windows-msvc.zip" \
-              "vetkit_$VER"_"aarch64.dmg" \
-              "vetkit_$VER"_"x64-setup.exe" \
-              "vetkit_$VER"_"x64_en-US.msi" \
-              "vetkit_$VER"_"amd64.deb" \
-              "vetkit_$VER"_"amd64.AppImage"; do
+          for pat in "guardvet-$TAG-x86_64-unknown-linux-gnu.tar.gz" "guardvet-$TAG-aarch64-unknown-linux-gnu.tar.gz" "guardvet-$TAG-x86_64-apple-darwin.tar.gz" "guardvet-$TAG-aarch64-apple-darwin.tar.gz" "guardvet-$TAG-x86_64-pc-windows-msvc.zip" \
+              "guardvet_$VER"_"aarch64.dmg" \
+              "guardvet_$VER"_"x64-setup.exe" \
+              "guardvet_$VER"_"x64_en-US.msi" \
+              "guardvet_$VER"_"amd64.deb" \
+              "guardvet_$VER"_"amd64.AppImage"; do
             if ! compgen -G "out/$pat" > /dev/null; then
               echo "::error::missing release asset: $pat"
               fail=1
@@ -239,40 +239,40 @@ jobs:
 
           | 你的电脑 | 下载这个文件 | 怎么装 |
           |---|---|---|
-          | macOS（Apple 芯片 M1/M2/M3/M4） | \`vetkit_${VER}_aarch64.dmg\` | 双击打开，把 vetkit 拖进「应用程序」；首次打开若被拦，右键点 App 选「打开」 |
-          | Windows | \`vetkit_${VER}_x64-setup.exe\`（或 \`vetkit_${VER}_x64_en-US.msi\`） | 双击安装；SmartScreen 提示时点「更多信息 → 仍要运行」 |
-          | Linux（Debian/Ubuntu） | \`vetkit_${VER}_amd64.deb\` | 双击或用包管理器安装 |
-          | Linux（其他发行版） | \`vetkit_${VER}_amd64.AppImage\` | 下载后加可执行权限直接运行 |
+          | macOS（Apple 芯片 M1/M2/M3/M4） | \`guardvet_${VER}_aarch64.dmg\` | 双击打开，把 guardvet 拖进「应用程序」；首次打开若被拦，右键点 App 选「打开」 |
+          | Windows | \`guardvet_${VER}_x64-setup.exe\`（或 \`guardvet_${VER}_x64_en-US.msi\`） | 双击安装；SmartScreen 提示时点「更多信息 → 仍要运行」 |
+          | Linux（Debian/Ubuntu） | \`guardvet_${VER}_amd64.deb\` | 双击或用包管理器安装 |
+          | Linux（其他发行版） | \`guardvet_${VER}_amd64.AppImage\` | 下载后加可执行权限直接运行 |
 
           这是可视化 App：拖文件进来自动识别分发体检（压缩包/Office/SVG/CSV），中文默认、英文可切换，doctor 面板看工具安装状态。未签名/未公证，只从本仓下载，并用本页 \`SHA256SUMS.txt\` 核对校验和（覆盖本页全部资产）。
 
-          > 开发者 / 命令行：\`vetkit-${TAG}-*.tar.gz\` / \`vetkit-${TAG}-*.zip\` 是命令行版压缩包，普通用户不用下。一键安装：\`curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh\`（Windows：\`irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex\`），或 \`cargo install vetkit\`。一句话让你的 AI 安装：从 https://github.com/xiaoyuzhou21/vetkit 安装 vetkit（普通用户下 App 安装包，开发者下对应平台压缩包，核对 SHA256SUMS.txt）。
+          > 开发者 / 命令行：\`guardvet-${TAG}-*.tar.gz\` / \`guardvet-${TAG}-*.zip\` 是命令行版压缩包，普通用户不用下。一键安装：\`curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/guardvet/main/install.sh | sh\`（Windows：\`irm https://raw.githubusercontent.com/xiaoyuzhou21/guardvet/main/install.ps1 | iex\`），或 \`cargo install guardvet\`。一句话让你的 AI 安装：从 https://github.com/xiaoyuzhou21/guardvet 安装 guardvet（普通用户下 App 安装包，开发者下对应平台压缩包，核对 SHA256SUMS.txt）。
 
           ---
 
           ## 中文
 
-          vetkit ${TAG}：vet 系工具统一入口——一个二进制 + 一个 MCP 服务器 + 一个路由 Skill，聚合 unpackvet/sendvet/svgvet/mojivet/allowvet/ingestvet/receiptvet/probevet/ctxscrub/coursevet/dioramafit/routeposter。中文默认，\`--lang en\` 英文。vetkit 是聚合层、不内嵌各工具：装完跑 \`vetkit doctor\` 看还缺哪些，缺失的会给一键安装命令。变更细节见 [CHANGELOG](https://github.com/xiaoyuzhou21/vetkit/blob/main/CHANGELOG.md)。
+          guardvet ${TAG}：vet 系工具统一入口——一个二进制 + 一个 MCP 服务器 + 一个路由 Skill，聚合 unpackvet/sendvet/svgvet/mojivet/allowvet/ingestvet/receiptvet/probevet/ctxscrub/coursevet/dioramafit/routeposter。中文默认，\`--lang en\` 英文。guardvet 是聚合层、不内嵌各工具：装完跑 \`guardvet doctor\` 看还缺哪些，缺失的会给一键安装命令。变更细节见 [CHANGELOG](https://github.com/xiaoyuzhou21/guardvet/blob/main/CHANGELOG.md)。
 
           ## English
 
-          vetkit ${TAG}: one entry point for the vet tool family — one binary + one MCP server + one routing Skill. Chinese by default, \`--lang en\` for English. The visual app (dmg / setup.exe / msi / deb / AppImage) is on this same page; tar.gz/zip are the developer/CLI builds. Unsigned/not notarized; verify downloads against \`SHA256SUMS.txt\`.
+          guardvet ${TAG}: one entry point for the vet tool family — one binary + one MCP server + one routing Skill. Chinese by default, \`--lang en\` for English. The visual app (dmg / setup.exe / msi / deb / AppImage) is on this same page; tar.gz/zip are the developer/CLI builds. Unsigned/not notarized; verify downloads against \`SHA256SUMS.txt\`.
           NOTES
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber
-            gh release edit "$TAG" --title "vetkit $TAG" --notes-file release-notes.md
+            gh release edit "$TAG" --title "guardvet $TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" out/* --title "vetkit $TAG" --notes-file release-notes.md
+            gh release create "$TAG" out/* --title "guardvet $TAG" --notes-file release-notes.md
           fi
           # Readback gate: the published page must list every asset.
           assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
           echo "$assets"
-          for pat in "vetkit-$TAG-x86_64-unknown-linux-gnu.tar.gz" "vetkit-$TAG-aarch64-unknown-linux-gnu.tar.gz" "vetkit-$TAG-x86_64-apple-darwin.tar.gz" "vetkit-$TAG-aarch64-apple-darwin.tar.gz" "vetkit-$TAG-x86_64-pc-windows-msvc.zip" \
-              "vetkit_$VER"_"aarch64.dmg" \
-              "vetkit_$VER"_"x64-setup.exe" \
-              "vetkit_$VER"_"x64_en-US.msi" \
-              "vetkit_$VER"_"amd64.deb" \
-              "vetkit_$VER"_"amd64.AppImage" \
+          for pat in "guardvet-$TAG-x86_64-unknown-linux-gnu.tar.gz" "guardvet-$TAG-aarch64-unknown-linux-gnu.tar.gz" "guardvet-$TAG-x86_64-apple-darwin.tar.gz" "guardvet-$TAG-aarch64-apple-darwin.tar.gz" "guardvet-$TAG-x86_64-pc-windows-msvc.zip" \
+              "guardvet_$VER"_"aarch64.dmg" \
+              "guardvet_$VER"_"x64-setup.exe" \
+              "guardvet_$VER"_"x64_en-US.msi" \
+              "guardvet_$VER"_"amd64.deb" \
+              "guardvet_$VER"_"amd64.AppImage" \
               "SHA256SUMS.txt"; do
             if ! grep -qx "$pat" <<< "$assets"; then
               echo "::error::published release is missing asset: $pat"

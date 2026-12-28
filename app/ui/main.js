@@ -1,5 +1,5 @@
 "use strict";
-/* vetkit desktop UI — plain JS, no build step.
+/* guardvet desktop UI — plain JS, no build step.
  * Talks to Rust via Tauri commands: check_path / doctor / pick_file / pick_dir.
  * Chinese by default; EN toggle re-renders everything (including past
  * reports' badges — the CLI output itself stays in the language it ran in). */
@@ -17,11 +17,11 @@ const I18N = {
     pickFile: "或者点这里选文件",
     pickDir: "选技能包目录",
     dropNote: "只读检查，不会改你的原文件；在本机运行，不上传。核心安检已内置在 App 里，拖入即检、不装工具也能查；各独立工具做更深的完整检查。",
-    doctorTitle: "工具安装状态（vetkit doctor）",
+    doctorTitle: "工具安装状态（guardvet doctor）",
     doctorRefresh: "重新检查",
-    doctorSub: "vetkit 只负责分发，真正干活的是下面这些独立工具。缺哪个，展开就能看到 vetkit 给的安装命令。",
+    doctorSub: "guardvet 只负责分发，真正干活的是下面这些独立工具。缺哪个，展开就能看到 guardvet 给的安装命令。",
     doctorLoading: "正在查询…",
-    foot1: "vetkit 是体检入口，不是杀毒软件；检查通过不等于绝对安全，没查的范围各工具会在报告里明说。",
+    foot1: "guardvet 是体检入口，不是杀毒软件；检查通过不等于绝对安全，没查的范围各工具会在报告里明说。",
     footUnsigned: "当前构建未做代码签名（没有买证书），第一次打开可能被系统拦一下，这是未签名软件的正常待遇，打开方法见 app/README.md。",
     clear: "清空上面的报告",
     exportReport: "导出报告",
@@ -38,7 +38,7 @@ const I18N = {
     exit2: "✗ 没查成（退出码 2）",
     exit127: "工具未安装，没检查（退出码 127）",
     exitOther: (c) => "退出码 " + c,
-    exitNote: "退出码含义以各工具自己的说明为准；vetkit 原样透传。",
+    exitNote: "退出码含义以各工具自己的说明为准；guardvet 原样透传。",
     ranCommand: "实际运行：",
     jsonFallback: "该工具不接受 --json，已自动改用普通文本模式重跑；下面是文本报告。",
     rawStdout: "原始输出（stdout）",
@@ -46,24 +46,24 @@ const I18N = {
     showRaw: "展开原始输出",
     copy: "复制",
     copied: "已复制",
-    pipefitTitle: "这是技能包，归 pipefit 管，不在 vetkit 里。",
-    pipefitBody: "pipefit 是独立旗舰主线，vetkit 故意不并入它，所以这里没有替你检查、也不会假装检查过。装好 pipefit 后，在终端运行下面这条命令即可体检这个技能包：",
+    pipefitTitle: "这是技能包，归 pipefit 管，不在 guardvet 里。",
+    pipefitBody: "pipefit 是独立旗舰主线，guardvet 故意不并入它，所以这里没有替你检查、也不会假装检查过。装好 pipefit 后，在终端运行下面这条命令即可体检这个技能包：",
     pipefitInstall: "还没装 pipefit 的话：cargo install pipefit，或到 https://github.com/xiaoyuzhou21/pipefit/releases 下载预编译包。",
-    unknownTitle: "这个文件类型 vetkit 还不会分发，没有检查。",
+    unknownTitle: "这个文件类型 guardvet 还不会分发，没有检查。",
     unknownBody: "目前能自动分发的是：压缩包（.zip/.tar/.gz）、Office（.docx/.xlsx/.pptx）、.svg、.csv/.tsv；技能包目录和 SKILL.md 请走 pipefit。换一个文件拖进来试试。",
     missingTitle: "对应的工具还没装，所以这次没有检查。",
-    missingBody: "下面是 vetkit 给出的安装命令（原文）。装好后把文件再拖进来一次即可；也可以先看下方 doctor 面板确认状态。",
+    missingBody: "下面是 guardvet 给出的安装命令（原文）。装好后把文件再拖进来一次即可；也可以先看下方 doctor 面板确认状态。",
     doctorAllOk: "全部工具都装好了。",
     doctorMissing: (n, total) => "共 " + total + " 个工具，缺 " + n + " 个。缺失的展开可看安装命令。",
     doctorFailed: "doctor 没跑起来：",
     doctorRaw: "doctor 原始输出",
     installed: "已安装",
     notInstalled: "未安装",
-    installHint: "查看 vetkit 给的安装命令",
+    installHint: "查看 guardvet 给的安装命令",
     emptyArray: "（空）",
     items: (n) => n + " 项",
     installTitle: "一键装进你的 agent app",
-    installSub: "选一个 agent app，把 vetkit 主 Skill + MCP 一键写进去。先预览将写什么，确认后才落盘；原配置先备份，可一键卸载回滚。只写你选的那个，不动其它。",
+    installSub: "选一个 agent app，把 guardvet 主 Skill + MCP 一键写进去。先预览将写什么，确认后才落盘；原配置先备份，可一键卸载回滚。只写你选的那个，不动其它。",
     installPreview: "预览将写什么",
     installDo: "一键安装",
     installUndo: "卸载回滚",
@@ -96,11 +96,11 @@ const I18N = {
     pickFile: "Or click to pick a file",
     pickDir: "Pick a skill folder",
     dropNote: "Read-only, local, nothing uploaded. Core checks are built into the app — drop and check without installing tools; standalone tools go deeper.",
-    doctorTitle: "Tool installation status (vetkit doctor)",
+    doctorTitle: "Tool installation status (guardvet doctor)",
     doctorRefresh: "Re-check",
-    doctorSub: "vetkit only routes; the independent tools below do the work. Expand a missing one to see the install command vetkit suggests.",
+    doctorSub: "guardvet only routes; the independent tools below do the work. Expand a missing one to see the install command guardvet suggests.",
     doctorLoading: "Querying…",
-    foot1: "vetkit is a check-up entry point, not antivirus. Passing a check does not mean absolute safety; each tool states what it did not cover.",
+    foot1: "guardvet is a check-up entry point, not antivirus. Passing a check does not mean absolute safety; each tool states what it did not cover.",
     footUnsigned: "This build is not code-signed (no certificate purchased), so your OS may warn on first launch. That is normal for unsigned software; see app/README.md for how to open it.",
     clear: "Clear reports above",
     exportReport: "Export report",
@@ -117,7 +117,7 @@ const I18N = {
     exit2: "✗ Could not check (exit 2)",
     exit127: "Tool not installed — nothing was checked (exit 127)",
     exitOther: (c) => "Exit code " + c,
-    exitNote: "Exit-code meanings are defined by each tool; vetkit passes them through unchanged.",
+    exitNote: "Exit-code meanings are defined by each tool; guardvet passes them through unchanged.",
     ranCommand: "Ran: ",
     jsonFallback: "This tool rejected --json, so it was re-run in plain-text mode; the text report is below.",
     rawStdout: "Raw output (stdout)",
@@ -125,24 +125,24 @@ const I18N = {
     showRaw: "Show raw output",
     copy: "Copy",
     copied: "Copied",
-    pipefitTitle: "This is a skill pack — it belongs to pipefit, not vetkit.",
-    pipefitBody: "pipefit is an independent flagship and vetkit deliberately does not merge it in, so nothing was checked here and we will not pretend otherwise. With pipefit installed, run this in a terminal to vet the skill pack:",
+    pipefitTitle: "This is a skill pack — it belongs to pipefit, not guardvet.",
+    pipefitBody: "pipefit is an independent flagship and guardvet deliberately does not merge it in, so nothing was checked here and we will not pretend otherwise. With pipefit installed, run this in a terminal to vet the skill pack:",
     pipefitInstall: "No pipefit yet? cargo install pipefit, or grab a prebuilt binary from https://github.com/xiaoyuzhou21/pipefit/releases",
-    unknownTitle: "vetkit does not route this file type yet — nothing was checked.",
+    unknownTitle: "guardvet does not route this file type yet — nothing was checked.",
     unknownBody: "Routed today: archives (.zip/.tar/.gz), Office (.docx/.xlsx/.pptx), .svg, .csv/.tsv. Skill folders and SKILL.md go to pipefit. Try dropping a different file.",
     missingTitle: "The matching tool is not installed, so nothing was checked.",
-    missingBody: "Below is vetkit's own install guidance, verbatim. Install it, then drop the file again; the doctor panel below shows current status.",
+    missingBody: "Below is guardvet's own install guidance, verbatim. Install it, then drop the file again; the doctor panel below shows current status.",
     doctorAllOk: "All tools are installed.",
     doctorMissing: (n, total) => n + " of " + total + " tools are missing. Expand one to see its install command.",
     doctorFailed: "doctor did not run: ",
     doctorRaw: "Raw doctor output",
     installed: "installed",
     notInstalled: "not installed",
-    installHint: "Show the install command from vetkit",
+    installHint: "Show the install command from guardvet",
     emptyArray: "(empty)",
     items: (n) => n + " items",
     installTitle: "One-click install into your agent app",
-    installSub: "Pick an agent app and write the vetkit Skill + MCP config into it. Preview first, confirm to apply; your existing config is backed up and one click rolls back. Only the app you pick is touched.",
+    installSub: "Pick an agent app and write the guardvet Skill + MCP config into it. Preview first, confirm to apply; your existing config is backed up and one click rolls back. Only the app you pick is touched.",
     installPreview: "Preview changes",
     installDo: "Install",
     installUndo: "Uninstall / roll back",
@@ -167,7 +167,7 @@ const I18N = {
 
 let lang = "zh";
 try {
-  const saved = window.localStorage.getItem("vetkit-lang");
+  const saved = window.localStorage.getItem("guardvet-lang");
   if (saved === "en" || saved === "zh") lang = saved;
 } catch (e) { /* storage unavailable: stay zh */ }
 
@@ -212,9 +212,9 @@ function applyLang() {
 
 $("langBtn").addEventListener("click", () => {
   lang = lang === "en" ? "zh" : "en";
-  try { window.localStorage.setItem("vetkit-lang", lang); } catch (e) { /* ignore */ }
+  try { window.localStorage.setItem("guardvet-lang", lang); } catch (e) { /* ignore */ }
   applyLang();
-  runDoctor(); // install hints come from vetkit itself; re-fetch in new lang
+  runDoctor(); // install hints come from guardvet itself; re-fetch in new lang
 });
 
 /* ---------------- structured JSON rendering ---------------- */
@@ -330,7 +330,7 @@ function renderReport(r, idx) {
       "</strong></p><p>" + esc(t().unknownBody) + "</p></div>";
   } else {
     if (r.exit_code === 127) {
-      // Tool missing: vetkit's stderr carries the install commands.
+      // Tool missing: guardvet's stderr carries the install commands.
       // Show them prominently and verbatim — never fake a result.
       html += '<div class="notice"><p><strong>' + esc(t().missingTitle) +
         "</strong></p><p>" + esc(t().missingBody) + "</p>" +
@@ -362,7 +362,7 @@ function renderReports() {
   $("reports").querySelectorAll("[data-export]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const r = results[Number(btn.getAttribute("data-export"))];
-      try { await invoke("export_report", { content: JSON.stringify(r.report, null, 2), suggested: "vetkit-report.json" }); }
+      try { await invoke("export_report", { content: JSON.stringify(r.report, null, 2), suggested: "guardvet-report.json" }); }
       catch (e) { setStatus(t().checkFailed + e, true); }
     });
   });
@@ -444,7 +444,7 @@ function renderDoctor() {
   }
   const rep = doctorData.report;
   if (!rep || !Array.isArray(rep.tools)) {
-    // No structured report: show vetkit's raw words, don't invent state.
+    // No structured report: show guardvet's raw words, don't invent state.
     body.innerHTML = rawBlock(t().doctorRaw, doctorData.stdout) +
       rawBlock(t().rawStderr, doctorData.stderr);
     return;
@@ -479,10 +479,10 @@ $("doctorBtn").addEventListener("click", runDoctor);
 
 /* ---------------- drag & drop (forwarded from Rust) ---------------- */
 
-listen("vetkit://drag-state", (ev) => {
+listen("guardvet://drag-state", (ev) => {
   $("dropZone").classList.toggle("dragging", !!ev.payload);
 });
-listen("vetkit://path-dropped", (ev) => {
+listen("guardvet://path-dropped", (ev) => {
   if (Array.isArray(ev.payload) && ev.payload.length) checkPaths(ev.payload);
 });
 
@@ -586,7 +586,7 @@ $("discoverExportBtn").addEventListener("click", async () => {
   try {
     await invoke("export_report", {
       content: JSON.stringify({ discovered: discoveredItems, reports: selectedReports }, null, 2),
-      suggested: "vetkit-local-check.json",
+      suggested: "guardvet-local-check.json",
     });
   } catch (e) { setStatus(t().checkFailed + e, true); }
 });

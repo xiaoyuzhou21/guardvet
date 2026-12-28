@@ -1,3 +1,8 @@
+## v0.4.0 — 2026-12-28
+
+- 改名：vetkit → guardvet（守验），因 vetkit.dev 已是成熟商业品牌。GitHub 仓库、二进制、crates.io 包、MCP server 名、主 Skill 目录、App 全部同步新名；旧 GitHub 链接自动跳转，crates.io 旧包 vetkit 保留但不再更新。`GUARDVET_HOME` 为新环境变量名，旧 `VETKIT_HOME` 仍兼容。
+- Renamed vetkit → guardvet (vetkit.dev is an established commercial brand). Repo, binary, crate, MCP server name, Skill and App all use the new name; old GitHub links redirect and the old crates.io vetkit package stays but is no longer updated. `VETKIT_HOME` remains accepted as a fallback for `GUARDVET_HOME`.
+
 ## v0.3.2 — 2026-12-28
 
 - 路由注册表同步：svgvet（>=0.1.1）/ mojivet（>=0.1.2）/ ingestvet（>=0.1.3）/ routeposter（>=0.1.4）已补齐 `--lang zh|en`，vetkit 现在把语言转发给全部 CLI 工具（此前这四个漏转发，`vetkit --lang zh check svg ...` 在英文 locale 下对它们无效）。MCP args 自带 `--lang` 时不重复补，避免对重复参数报错的工具被打挂。

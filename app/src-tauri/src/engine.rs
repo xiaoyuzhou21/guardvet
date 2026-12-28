@@ -1,4 +1,4 @@
-//! Built-in security-check engine for the vetkit desktop app.
+//! Built-in security-check engine for the guardvet desktop app.
 //!
 //! Drag a file in, get checked — no external vet tool needs to be
 //! installed for the core checks. Everything is parsed locally,
@@ -81,7 +81,7 @@ impl Ctx {
             )
         };
         BuiltinReport {
-            engine: "vetkit-builtin/1".into(),
+            engine: "guardvet-builtin/1".into(),
             kind: kind.into(),
             verdict: verdict.into(),
             exit_code: exit,
@@ -858,7 +858,7 @@ mod tests {
     use std::io::Write;
 
     fn tmp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("vetkit-engine-test-{name}"));
+        let p = std::env::temp_dir().join(format!("guardvet-engine-test-{name}"));
         std::fs::write(&p, bytes).unwrap();
         p
     }
@@ -948,7 +948,7 @@ mod tests {
 
     #[test]
     fn skill_missing_description() {
-        let dir = std::env::temp_dir().join("vetkit-engine-test-skill");
+        let dir = std::env::temp_dir().join("guardvet-engine-test-skill");
         std::fs::create_dir_all(&dir).unwrap();
         let mut f = std::fs::File::create(dir.join("SKILL.md")).unwrap();
         writeln!(f, "---\nname: demo\n---\nbody").unwrap();

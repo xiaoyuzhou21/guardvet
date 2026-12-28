@@ -1,2 +1,2 @@
-# 构建时把 vetkit CLI 复制到这里，命名为 vetkit-<target-triple>[.exe]
+# 构建时把 guardvet CLI 复制到这里，命名为 guardvet-<target-triple>[.exe]
 # （见 app/README.md 与 .github/workflows/app.yml）。二进制本身不提交。

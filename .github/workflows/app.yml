@@ -1,4 +1,4 @@
-# vetkit desktop app (Tauri v2) — manual build test only.
+# guardvet desktop app (Tauri v2) — manual build test only.
 #
 # RELEASE GATE (2026-12-28): installers are published ONLY by
 # release.yml, on the SAME Release page as the CLI archives for a
@@ -62,11 +62,11 @@ jobs:
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
           mkdir -p app/src-tauri/binaries
-          cp "target/release/vetkit${ext}" \
-             "app/src-tauri/binaries/vetkit-${triple}${ext}"
-          chmod +x "app/src-tauri/binaries/vetkit-${triple}${ext}" || true
+          cp "target/release/guardvet${ext}" \
+             "app/src-tauri/binaries/guardvet-${triple}${ext}"
+          chmod +x "app/src-tauri/binaries/guardvet-${triple}${ext}" || true
           ls -la app/src-tauri/binaries
-          "app/src-tauri/binaries/vetkit-${triple}${ext}" --version
+          "app/src-tauri/binaries/guardvet-${triple}${ext}" --version
       - name: Install Tauri CLI v2 (npm)
         shell: bash
         run: |
@@ -84,7 +84,7 @@ jobs:
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: vetkit-app-${{ matrix.os }}
+          name: guardvet-app-${{ matrix.os }}
           path: |
             app/src-tauri/target/release/bundle/**/*.dmg
             app/src-tauri/target/release/bundle/**/*.msi

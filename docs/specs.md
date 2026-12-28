@@ -14,10 +14,10 @@ open an issue — the spec is not quietly rewritten.
 | 规范 Spec | 版本 Version | 管什么 Scope | 入口 Entry |
 |---|---|---|---|
 | [skill-lint/1](https://github.com/xiaoyuzhou21/pipefit/blob/main/docs/skill-lint-rules.md) | skill-lint/1（pipefit v0.2.17 起） | Claude Code / Codex 技能包 lint 规则注册表（`PF-SKILL-*`）、分数徽章（静态 SVG / shields 端点 JSON） | `pipefit skill validate` · `pipefit badge` |
-| [archive-check/1](https://github.com/xiaoyuzhou21/unpackvet/blob/main/docs/archive-check-1.md) | archive-check/1（unpackvet v0.1.x） | 解压前体检 finding 编号、严重级、JSON 报告与退出码 | `unpackvet check` · `vetkit check archive` |
-| [ctxscrub/1](https://github.com/xiaoyuzhou21/ctxscrub/blob/main/docs/ctxscrub-1.md) | ctxscrub/1 | 上下文条目 provenance schema、写入闸门、哈希链账本、六规则扫描 | `ctxscrub` · `vetkit ctx` |
-| [receipt/1](https://github.com/xiaoyuzhou21/receiptvet/blob/main/docs/receipt-1.md) + [taint/1](https://github.com/xiaoyuzhou21/receiptvet/blob/main/docs/taint-1.md) | receipt/1 · taint/1 | 确定性回执账本（状态推导、`uncovered` 必填、机读 claims）与执行前来源授权 | `receiptvet` · `vetkit receipt` |
-| [manifest/1](vetkit-manifest-1.md) | manifest/1（vetkit v0.1.0 起） | 统一入口工具清单（`doctor --json`）与路由/退出码契约 | `vetkit doctor` · `vetkit mcp` |
+| [archive-check/1](https://github.com/xiaoyuzhou21/unpackvet/blob/main/docs/archive-check-1.md) | archive-check/1（unpackvet v0.1.x） | 解压前体检 finding 编号、严重级、JSON 报告与退出码 | `unpackvet check` · `guardvet check archive` |
+| [ctxscrub/1](https://github.com/xiaoyuzhou21/ctxscrub/blob/main/docs/ctxscrub-1.md) | ctxscrub/1 | 上下文条目 provenance schema、写入闸门、哈希链账本、六规则扫描 | `ctxscrub` · `guardvet ctx` |
+| [receipt/1](https://github.com/xiaoyuzhou21/receiptvet/blob/main/docs/receipt-1.md) + [taint/1](https://github.com/xiaoyuzhou21/receiptvet/blob/main/docs/taint-1.md) | receipt/1 · taint/1 | 确定性回执账本（状态推导、`uncovered` 必填、机读 claims）与执行前来源授权 | `receiptvet` · `guardvet receipt` |
+| [manifest/1](guardvet-manifest-1.md) | manifest/1（guardvet v0.1.0 起） | 统一入口工具清单（`doctor --json`）与路由/退出码契约 | `guardvet doctor` · `guardvet mcp` |
 
 ## 它们怎么咬合 / How they fit together
 
@@ -27,7 +27,7 @@ open an issue — the spec is not quietly rewritten.
 上下文进模型    ctxscrub 写入闸门         （ctxscrub/1：类型/来源/时效/作用域打标）
 工具执行前      receiptvet authorize     （taint/1：来源决定参数能否执行）
 做完之后        receiptvet seal/verify   （receipt/1：覆盖与未覆盖都入账）
-统一入口        vetkit 子命令/MCP         （manifest/1：路由透传，缺失明说）
+统一入口        guardvet 子命令/MCP         （manifest/1：路由透传，缺失明说）
 ```
 
 每一环只证明自己那一段：lint 过不等于安全，体检 ok 不等于

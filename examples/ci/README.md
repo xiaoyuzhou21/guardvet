@@ -4,7 +4,7 @@
 
 把 vet 系检查放进你自己的流水线：技能包 lint（pipefit）、
 压缩包预检（unpackvet）、上下文扫描（ctxscrub）。复制模板、改路径即可，
-不用先装 vetkit——每个模板装的都是对应的独立工具（官方 install.sh，
+不用先装 guardvet——每个模板装的都是对应的独立工具（官方 install.sh，
 下载后校验 SHA256；技能包模板直接用 pipefit 的 GitHub Action）。
 
 ## GitHub Actions（`github-actions/`）
@@ -45,7 +45,7 @@
 
 Put the vet checks in your own pipeline: skill-pack lint (pipefit),
 archive preflight (unpackvet), context scan (ctxscrub). Copy a
-template and adjust paths; you do not need vetkit itself — each
+template and adjust paths; you do not need guardvet itself — each
 template installs the standalone tool (official `install.sh`, SHA256
 verified), except the skill template, which uses pipefit's GitHub
 Action directly.

