@@ -1,0 +1,46 @@
+# 三合一门禁（GitLab CI）：技能包 lint + 压缩包预检 + 上下文扫描。
+# All-in-one gate (GitLab CI). 按需删 job、改路径。/ Drop jobs you do not need.
+variables:
+  SKILL_DIR: "my-skill"
+  CANDIDATES: "candidates.jsonl"
+  LEDGER: ".ctxscrub/ledger.jsonl"
+.vet-base:
+  image: debian:bookworm-slim
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates findutils
+    - export PATH="$HOME/.local/bin:$PATH"
+skill-lint:
+  extends: .vet-base
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates findutils
+    - export PATH="$HOME/.local/bin:$PATH"
+    - curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/pipefit/main/install.sh | sh
+  script:
+    - pipefit skill validate "$SKILL_DIR" --lang zh
+archive-preflight:
+  extends: .vet-base
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates findutils
+    - export PATH="$HOME/.local/bin:$PATH"
+    - curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.sh | sh
+  script:
+    - |
+      find . -path ./.git -prune -o -type f \( -name '*.zip' -o -name '*.tar' -o -name '*.gz' \) -print |
+      while IFS= read -r f; do
+        case "$f" in
+          *.tar.gz|*.tgz) echo "跳过未体检 / NOT checked: $f" ;;
+          *) unpackvet check "$f" --lang zh || echo "UNPACKVET_FAILED:$f" ;;
+        esac
+      done > unpackvet.log
+      cat unpackvet.log
+      ! grep -q '^UNPACKVET_FAILED:' unpackvet.log
+ctx-scan:
+  extends: .vet-base
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates findutils
+    - export PATH="$HOME/.local/bin:$PATH"
+    - curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/ctxscrub/main/install.sh | sh
+  script:
+    - ctxscrub scan --file "$CANDIDATES"
+    - ctxscrub --ledger "$LEDGER" verify
+    - ctxscrub --ledger "$LEDGER" scan

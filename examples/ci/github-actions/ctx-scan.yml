@@ -1,0 +1,22 @@
+# 上下文扫描：复制到 .github/workflows/ctx-scan.yml，改下面两个路径。
+# Context scan: copy to .github/workflows/ctx-scan.yml, adjust the two paths.
+name: ctx scan
+on: [push, pull_request]
+env:
+  CANDIDATES: candidates.jsonl        # 候选上下文文件 / candidate context file
+  LEDGER: .ctxscrub/ledger.jsonl      # 账本（没有就删掉 verify 步骤）/ ledger
+jobs:
+  ctxscrub:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ctxscrub（官方脚本，校验 SHA256）
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/ctxscrub/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Scan candidates（六规则扫描，有发现即失败）
+        run: ctxscrub scan --file "$CANDIDATES"
+      - name: Verify ledger（哈希链校验，篡改必失败）
+        run: |
+          ctxscrub --ledger "$LEDGER" verify
+          ctxscrub --ledger "$LEDGER" scan

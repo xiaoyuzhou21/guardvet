@@ -1,0 +1,27 @@
+# 压缩包预检：复制到 .github/workflows/archive-preflight.yml。
+# Archive preflight: copy to .github/workflows/archive-preflight.yml.
+# 只读检查仓库内 zip/tar/gz，高危发现让流水线失败；.tar.gz 不支持、跳过并明说。
+# Read-only check of zip/tar/gz in the repo; .tar.gz unsupported, skipped loudly.
+name: archive preflight
+on: [push, pull_request]
+jobs:
+  unpackvet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install unpackvet（官方脚本，校验 SHA256）
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Vet every archive（逐个预检）
+        run: |
+          status=0
+          find . -path ./.git -prune -o -type f \( -name '*.zip' -o -name '*.tar' -o -name '*.gz' \) -print |
+          while IFS= read -r f; do
+            case "$f" in
+              *.tar.gz|*.tgz) echo "跳过未体检 / NOT checked (compressed tar unsupported): $f" ;;
+              *) unpackvet check "$f" --lang zh || echo "UNPACKVET_FAILED:$f" ;;
+            esac
+          done > unpackvet.log
+          cat unpackvet.log
+          ! grep -q '^UNPACKVET_FAILED:' unpackvet.log

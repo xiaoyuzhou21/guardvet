@@ -1,0 +1,15 @@
+# 上下文扫描（GitLab CI）：合并进 .gitlab-ci.yml 或用 include 引入，改两个路径。
+# Context scan (GitLab CI): merge into .gitlab-ci.yml or include it; set paths.
+variables:
+  CANDIDATES: "candidates.jsonl"
+  LEDGER: ".ctxscrub/ledger.jsonl"
+ctx-scan:
+  image: debian:bookworm-slim
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates
+    - curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/ctxscrub/main/install.sh | sh
+    - export PATH="$HOME/.local/bin:$PATH"
+  script:
+    - ctxscrub scan --file "$CANDIDATES"
+    - ctxscrub --ledger "$LEDGER" verify
+    - ctxscrub --ledger "$LEDGER" scan

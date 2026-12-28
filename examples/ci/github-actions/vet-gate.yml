@@ -1,0 +1,43 @@
+# 三合一门禁：技能包 lint + 压缩包预检 + 上下文扫描。
+# All-in-one gate: skill lint + archive preflight + context scan.
+# 复制到 .github/workflows/vet-gate.yml，按需删掉用不上的 job、改路径。
+# Copy to .github/workflows/vet-gate.yml; drop jobs you do not need.
+name: vet gate
+on: [push, pull_request]
+jobs:
+  skill-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xiaoyuzhou21/pipefit@v0.2.22
+        with:
+          skill-dir: my-skill
+          lang: zh
+  archive-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: |
+          find . -path ./.git -prune -o -type f \( -name '*.zip' -o -name '*.tar' -o -name '*.gz' \) -print |
+          while IFS= read -r f; do
+            case "$f" in
+              *.tar.gz|*.tgz) echo "跳过未体检 / NOT checked: $f" ;;
+              *) unpackvet check "$f" --lang zh || echo "UNPACKVET_FAILED:$f" ;;
+            esac
+          done > unpackvet.log
+          cat unpackvet.log
+          ! grep -q '^UNPACKVET_FAILED:' unpackvet.log
+  ctx-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/ctxscrub/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: ctxscrub scan --file candidates.jsonl
+      - run: |
+          ctxscrub --ledger .ctxscrub/ledger.jsonl verify
+          ctxscrub --ledger .ctxscrub/ledger.jsonl scan

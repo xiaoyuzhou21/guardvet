@@ -1,0 +1,19 @@
+# 技能包 lint：复制到 .github/workflows/skill-lint.yml，改 skill-dir。
+# Skill-pack lint: copy to .github/workflows/skill-lint.yml, adjust skill-dir.
+name: skill lint
+on:
+  push:
+    paths: ["my-skill/**", ".github/workflows/skill-lint.yml"]
+  pull_request:
+    paths: ["my-skill/**"]
+jobs:
+  skill-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint the skill pack with pipefit（技能包体检）
+        uses: xiaoyuzhou21/pipefit@v0.2.22
+        with:
+          skill-dir: my-skill
+          lang: zh
+          # fail-on-warning: "true"  # 警告也失败 / fail on warnings too

@@ -72,3 +72,7 @@ Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `che
 - Zero dependencies, single-file Rust, `#![forbid(unsafe_code)]`.
 
 License: MIT. 中文说明见 [README.md](README.md)。
+
+## CI templates / pre-commit
+
+Skill lint, archive preflight and context scan in your own pipeline: [examples/ci/](examples/ci/) has GitHub Actions and GitLab CI templates (single gates + all-in-one); copy and adjust paths, no vetkit install needed. Local pre-commit hooks live in each tool repo: [pipefit](https://github.com/xiaoyuzhou21/pipefit/blob/main/docs/pre-commit.md), [unpackvet](https://github.com/xiaoyuzhou21/unpackvet/blob/main/docs/pre-commit.md), [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub/blob/main/docs/pre-commit.md).

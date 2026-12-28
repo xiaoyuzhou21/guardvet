@@ -72,11 +72,17 @@ vetkit doctor        # 看哪些工具已装、缺的给一键安装命令
 
 工具名与子命令对应：`check_archive`、`check_office`、`check_svg`、`check_csv`、`audit_allow`、`ingest`、`receipt`、`probe`、`ctx`、`course`、`make_diorama`、`make_poster`、`doctor`、`image_guide`。check 类工具传 `file` 路径；其余传 `args` 数组（原样转发）。底层工具没装时返回错误并附安装命令，不会假装检查过。
 
+MCP Registry name: `mcp-name: io.github.xiaoyuzhou21/vetkit`（运行 / run: `vetkit mcp`）
+
 ## Skill（给 agent 的路由规程）
 
 仓内 [`skills/vetkit/SKILL.md`](skills/vetkit/SKILL.md) 是一份路由规程：什么场景跑哪个子命令、怎么读退出码、缺工具怎么办。把它放进 agent 的 skills 目录即可。
 
-## 诚实边界
+## 诚实边界## CI 模板包 / pre-commit
+
+把技能包 lint、压缩包预检、上下文扫描放进你自己的流水线：[examples/ci/](examples/ci/) 有 GitHub Actions 与 GitLab CI 模板（单项 + 三合一），复制改路径即可，不用先装 vetkit。本地 pre-commit 钩子在各工具仓：[pipefit](https://github.com/xiaoyuzhou21/pipefit/blob/main/docs/pre-commit.md) · [unpackvet](https://github.com/xiaoyuzhou21/unpackvet/blob/main/docs/pre-commit.md) · [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub/blob/main/docs/pre-commit.md)。
+
+
 
 - vetkit 不内嵌任何检查逻辑，检查质量取决于各独立工具；vetkit 只保证路由、退出码透传和缺失提示。
 - `image` 组是网页工具（本地处理、不上传），没有 CLI，vetkit 只给入口地址。

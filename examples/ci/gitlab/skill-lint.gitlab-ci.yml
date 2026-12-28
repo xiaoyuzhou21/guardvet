@@ -1,0 +1,13 @@
+# 技能包 lint（GitLab CI）：合并进 .gitlab-ci.yml 或用 include 引入，改 SKILL_DIR。
+# Skill-pack lint (GitLab CI): merge into .gitlab-ci.yml or include it; set SKILL_DIR.
+variables:
+  SKILL_DIR: "my-skill"
+skill-lint:
+  image: debian:bookworm-slim
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl ca-certificates
+    - curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/pipefit/main/install.sh | sh
+    - export PATH="$HOME/.local/bin:$PATH"
+  script:
+    - pipefit skill validate "$SKILL_DIR" --lang zh
+    # --strict  # 警告也失败 / fail on warnings too
