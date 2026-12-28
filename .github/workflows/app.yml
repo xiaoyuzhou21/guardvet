@@ -136,7 +136,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          find dist -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp -v {} out/ \;
+          find dist -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' \) ! -name 'linuxdeploy*' -exec cp -v {} out/ \;
           cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -la
       - uses: softprops/action-gh-release@v2
         with:
