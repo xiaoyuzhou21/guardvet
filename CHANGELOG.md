@@ -1,5 +1,11 @@
 # 更新日志 Changelog
 
+
+## [Unreleased]
+
+- 新增规范套件总览 `docs/specs.md` 与 vetkit manifest/1 规范页（`doctor --json` 清单 + 路由/退出码契约）；中英 README 加「规范套件」入口，并修复中文 README 标题粘连。仅文档。
+  Spec-suite index + manifest/1 spec page; README (zh/en) gains a Spec suite section. Docs only.
+
 ## v0.1.0 — 2026-12-28
 
 首个版本：vet 系工具统一入口。

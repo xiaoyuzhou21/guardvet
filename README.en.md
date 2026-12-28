@@ -73,6 +73,16 @@ Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `che
 
 License: MIT. 中文说明见 [README.md](README.md)。
 
+## Spec suite
+
+Every vet tool publishes its contract as a versioned spec page
+(stable codes, additive-only fields): [docs/specs.md](docs/specs.md)
+is the index, [docs/vetkit-manifest-1.md](docs/vetkit-manifest-1.md)
+is vetkit's own manifest/1 (`doctor --json` inventory plus the
+routing/exit-code contract). pipefit's skill-lint/1 also specs
+the score badge (static SVG / shields endpoint JSON) — one line
+in your README.
+
 ## CI templates / pre-commit
 
 Skill lint, archive preflight and context scan in your own pipeline: [examples/ci/](examples/ci/) has GitHub Actions and GitLab CI templates (single gates + all-in-one); copy and adjust paths, no vetkit install needed. Local pre-commit hooks live in each tool repo: [pipefit](https://github.com/xiaoyuzhou21/pipefit/blob/main/docs/pre-commit.md), [unpackvet](https://github.com/xiaoyuzhou21/unpackvet/blob/main/docs/pre-commit.md), [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub/blob/main/docs/pre-commit.md).
