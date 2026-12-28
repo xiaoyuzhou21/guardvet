@@ -1,33 +1,109 @@
-# vetkit
+# 守验 vetkit
 
-> Agent-readable install instructions. vetkit is the unified entry point
-> for the vet tool family: one CLI + one MCP server routing to the
-> installed tools (unpackvet/sendvet/svgvet/mojivet/allowvet/ingestvet/
-> receiptvet/probevet/ctxscrub/coursevet/dioramafit/routeposter).
-> 中文：vet 系工具统一入口，一个二进制 + 一个 MCP 服务器聚合全部子命令。
+> 动手之前，先检查一下。vetkit 是 vet 系工具的统一入口：一个
+> 二进制、一个 MCP 服务器、一个主 Skill，路由到已安装的独立
+> 工具（unpackvet / sendvet / svgvet / mojivet / allowvet /
+> ingestvet / receiptvet / probevet / ctxscrub / coursevet /
+> dioramafit / routeposter，及 metamop / dragpic-studio 网页
+> 工具）。中文默认，`--lang en` 切英文。vetkit 不内嵌检查逻辑；
+> 工具没装时给出安装命令，绝不假装检查过；干净报告只表示
+> 「未发现已知问题模式」，不是安全保证。
+>
+> Check before you act. vetkit is the single entry point for the
+> vet tool family: one binary, one MCP server and one main Skill
+> routing to the independently installed tools. Chinese by
+> default, `--lang en` for English. It embeds no checking logic;
+> a missing tool (exit 127) is never a passed check, and a clean
+> report is not a safety guarantee. Not affiliated with vetkit.dev.
 
-## Install for a human on this machine
+四个入口 / Four entry points: App（预编译包）· Skill · MCP · CLI。
+选一个装即可，四者路由到同一批工具。
 
-- macOS/Linux: `curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh`
-  (detects OS/arch, downloads latest Release asset from
-  https://github.com/xiaoyuzhou21/vetkit/releases, verifies SHA256
-  against SHA256SUMS.txt, installs to ~/.local/bin, prints version)
-- Windows PowerShell: `irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex`
-  (installs to %LOCALAPPDATA%\Programs\vetkit, adds user PATH)
-- With Rust: `cargo install vetkit`
-- Manual: download the asset matching the OS/arch from the latest
-  Release, verify SHA256SUMS.txt, unpack, put the `vetkit` binary on PATH.
-- Verify: `vetkit --version` must exit 0 and print a version.
-- Then run `vetkit doctor`: vetkit is an aggregation layer and does not
-  embed the underlying tools. Doctor lists which are installed and
-  prints a one-line install command for each missing one. A missing
-  tool (exit 127) is NOT a passed check.
-- If the platform has no prebuilt binary, say so plainly and link the
-  Releases page; do not claim success. Building from source needs Rust:
-  `cargo build --release` in a clone of the repo.
-- MCP: `vetkit mcp` (stdio) aggregates all subcommands as tools:
-  check_archive, check_office, check_svg, check_csv, audit_allow,
-  ingest, receipt, probe, ctx, course, make_diorama, make_poster,
-  doctor, image_guide.
-- Docs: README.md (中文首屏 + English), README.en.md (English),
-  skills/vetkit/SKILL.md (agent routing playbook).
+## 1. App 入口：预编译包 / App: prebuilt package
+
+- 到 [GitHub Releases](https://github.com/xiaoyuzhou21/vetkit/releases)
+  下载对应 OS/arch 的预编译包，对照 `SHA256SUMS.txt` 校验后，
+  把 `vetkit` 放进 PATH（macOS/Linux 常用 `~/.local/bin`，
+  Windows 常用 `%LOCALAPPDATA%\Programs\vetkit` 并加入用户 PATH）。
+- 仓内一键安装脚本：[install.sh](https://github.com/xiaoyuzhou21/vetkit/blob/main/install.sh)
+  （macOS/Linux，装到 `~/.local/bin`）与
+  [install.ps1](https://github.com/xiaoyuzhou21/vetkit/blob/main/install.ps1)
+  （Windows）；运行前先打开看一遍脚本内容。
+- 验证：`vetkit --version` 退出码 0 并打印版本；再跑
+  `vetkit doctor` 看底层工具装了哪些、缺的给安装命令。
+- 平台没有预编译包时如实说明并给 Releases 链接，不要声称
+  装好了；从源码构建需要 Rust 工具链。
+
+Download the prebuilt package for your OS/arch from GitHub
+Releases, verify it against `SHA256SUMS.txt`, and put `vetkit` on
+PATH. Review the in-repo install scripts before running them.
+Verify with `vetkit --version`, then `vetkit doctor`.
+
+## 2. Skill 入口：主 Skill（推荐）/ Skill: the main Skill
+
+- 一句话安装：`npx skills add xiaoyuzhou21/vetkit`
+  （skills CLI 从仓内 `skills/vetkit/SKILL.md` 发现主 Skill；
+  `--list` 只看清单，`--skill vetkit -y` 免交互只装它）。
+- 一个 Skill 路由全部工具：何时跑哪个子命令/MCP 工具、怎么读
+  退出码、缺工具怎么办。规程本体：
+  [skills/vetkit/SKILL.md](https://github.com/xiaoyuzhou21/vetkit/blob/main/skills/vetkit/SKILL.md)
+- Skill 不含二进制，仍需按 App 或 CLI 入口装 vetkit 本体。
+- 收敛关系：本主 Skill 是推荐入口；
+  [vetkit-skills](https://github.com/xiaoyuzhou21/vetkit-skills)
+  是单工具技能集合（8 个，含 pipefit 与 descfit 跳转技能），
+  只想要某一个工具的深度规程时用它；不要两个仓整包重复装。
+  descfit 已合并为 `pipefit describe`，不再单独安装。
+
+Install with `npx skills add xiaoyuzhou21/vetkit` (discovered from
+`skills/vetkit/SKILL.md`). One Skill routes every tool. The
+vetkit-skills repo is the per-tool collection; prefer this main
+Skill and do not install both packs wholesale. descfit merged
+into `pipefit describe`.
+
+## 3. MCP 入口：一个服务器 14 个工具 / MCP: one server, 14 tools
+
+- 运行：`vetkit mcp`（stdio）。工具：`check_archive`、
+  `check_office`、`check_svg`、`check_csv`、`audit_allow`、
+  `ingest`、`receipt`、`probe`、`ctx`、`course`、
+  `make_diorama`、`make_poster`、`doctor`、`image_guide`。
+- check 类传 `file` 路径，其余传 `args` 数组原样转发；返回
+  文本末尾有 `[exit N]`，`isError=true` 先读文本（真发现与
+  工具未装靠文本区分）。英文：`args: ["mcp", "--lang", "en"]`。
+- Claude Code / Codex / Cursor 一键配置、工具表与
+  Registry/Glama 提交备料：
+  [docs/mcp.md](https://github.com/xiaoyuzhou21/vetkit/blob/main/docs/mcp.md)
+- Registry 名称：`io.github.xiaoyuzhou21/vetkit`
+  （元数据见仓根 `server.json`；Glama 认领见 `glama.json`）。
+
+Run `vetkit mcp` over stdio; 14 tools mirror the subcommands.
+See docs/mcp.md for Claude Code / Codex / Cursor setup snippets,
+the tool table, and registry/Glama submission preparation.
+
+## 4. CLI 入口：子命令 / CLI: subcommands
+
+- 有 Rust 工具链：`cargo install vetkit`；装完先 `vetkit doctor`。
+- 子命令：`vetkit check archive|office|svg|csv <文件>`、
+  `vetkit audit allow`、`vetkit ingest ...`、`vetkit receipt ...`、
+  `vetkit probe ...`、`vetkit ctx ...`、`vetkit course ...`、
+  `vetkit make diorama|poster`、`vetkit image meta|batch`
+  （网页工具入口，无 CLI）、`vetkit doctor [--json]`、
+  `vetkit mcp`。参数除 `--lang zh|en` 外原样转发给目标工具。
+- 退出码：透传目标工具；`0` 可继续 · `1` 有发现停下读报告 ·
+  `2` 用法错误 · `127` 工具未装（≠ 检查通过）；
+  `doctor` 有缺失为 1。机器读优先 `--json`。
+- pipefit 是独立主线（技能包 lint + `pipefit describe`），
+  不在 vetkit 子命令里；enclofit 是硬件玩具，与本品牌切割。
+
+With Rust: `cargo install vetkit`, then `vetkit doctor`.
+Subcommands mirror the MCP tools; exit codes pass through
+(127 = tool not installed, never a pass). pipefit stays
+independent; enclofit is a hardware toy cut off from this brand.
+
+## 文档 / Docs
+
+- [README.md](https://github.com/xiaoyuzhou21/vetkit/blob/main/README.md)：中文首屏 + English 摘要
+- [README.en.md](https://github.com/xiaoyuzhou21/vetkit/blob/main/README.en.md)：Full English README
+- [docs/mcp.md](https://github.com/xiaoyuzhou21/vetkit/blob/main/docs/mcp.md)：MCP 一键接入（Claude Code/Codex/Cursor）、工具表、Registry/Glama 备料
+- [skills/vetkit/SKILL.md](https://github.com/xiaoyuzhou21/vetkit/blob/main/skills/vetkit/SKILL.md)：主 Skill 路由规程
+- [docs/specs.md](https://github.com/xiaoyuzhou21/vetkit/blob/main/docs/specs.md)：vet 规范套件总览 / spec suite index
+- [docs/vetkit-manifest-1.md](https://github.com/xiaoyuzhou21/vetkit/blob/main/docs/vetkit-manifest-1.md)：manifest/1（doctor --json 与路由/退出码契约）

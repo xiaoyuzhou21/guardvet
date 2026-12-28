@@ -1,5 +1,10 @@
-# 更新日志 Changelog
+# 更新日志 / Changelog
 
+## v0.2.0 — 2026-12-28
+
+- 全形态入口：可视化 App（Tauri 拖放，中文默认+英文切换，自动识别压缩包/Office/SVG/CSV 分发体检，未签名诚实标注，dmg/setup.exe/deb/AppImage）、主 Skill（`npx skills add xiaoyuzhou21/vetkit`，一个 Skill 调全部工具）、主 MCP 一键接入文档（Claude Code/Codex/Cursor，14 工具，Registry/Glama 备料）、自助下载四入口（App/Skill/MCP/CLI）。
+- descfit 已合并为 pipefit describe，表述同步。
+- Full-form entry: visual Tauri app, main Skill, main MCP docs, four-way self-serve download.
 
 ## [Unreleased]
 

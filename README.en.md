@@ -6,6 +6,33 @@
 
 > This is xiaoyuzhou21's open-source toolbox, not affiliated with vetkit.dev.
 
+## Get vetkit · four ways in, pick one
+
+1. **Visual app (no terminal)** — drag a file, click a button, get the check; for people who don't want a command line. Go to the [Releases page](https://github.com/xiaoyuzhou21/vetkit/releases) and pick the file for your system from the `app-v*` release. **The app is unsigned / not notarized**, so your OS may block the first launch (see the table below) — only download it from this repo's Releases.
+2. **Main Skill (routing playbook for agents)** — teaches an agent which check to run when and how to read exit codes: `npx skills add xiaoyuzhou21/vetkit`. The Skill is only the playbook; the checks themselves run through the CLI and the individual tools.
+3. **Main MCP (tool interface for agents)** — install the CLI below first, then paste this JSON into your MCP config; one server aggregates every tool: `{"mcpServers":{"vetkit":{"command":"vetkit","args":["mcp"]}}}`
+4. **CLI (terminal / scripts / CI)** — one-line script or cargo, then run `vetkit doctor` to see which tools are still missing:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh   # macOS / Linux
+   cargo install vetkit                                                                    # with a Rust toolchain
+   ```
+
+   Windows PowerShell: `irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex`
+
+### Download table: what each file is for
+
+File names are whatever the `app-v*` release on the [Releases page](https://github.com/xiaoyuzhou21/vetkit/releases) actually lists:
+
+| File | Platform | What it is / how to use it |
+|---|---|---|
+| `*.dmg` | macOS | Visual app disk image: open it and drag the app into Applications. Unsigned/not notarized — if the first launch is blocked, right-click the app in Finder → Open |
+| `*-setup.exe` | Windows | Visual app installer: double-click and follow the wizard. Unsigned — if SmartScreen blocks it, choose "More info" → "Run anyway" |
+| `*.deb` | Debian / Ubuntu | Visual app system package: `sudo apt install ./<file>.deb` |
+| `*.AppImage` | Other Linux | Visual app portable bundle: `chmod +x <file>.AppImage`, then run it — no install needed |
+| CLI platform archive (`vetkit-*`) | macOS / Linux / Windows | Prebuilt command-line binary: extract it and put `vetkit` on PATH; this is what the one-line script installs |
+| `SHA256SUMS.txt` | All | Checksum file: verify downloads were not altered or corrupted with `sha256sum -c SHA256SUMS.txt` (`shasum -a 256 -c` on macOS) |
+
 > Let your AI install it, one sentence: `Install vetkit for me: curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh, then run vetkit doctor to see which tools are still missing`
 
 vetkit is an **aggregation layer**, not a bundle: subcommands forward to the independently installed tools, passing arguments and exit codes through verbatim. When a tool is missing, vetkit prints a one-line install command instead of pretending to run. Every tool still installs and works on its own; vetkit is just the unified entry.
@@ -66,7 +93,7 @@ Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `che
 
 ## Skill
 
-[`skills/vetkit/SKILL.md`](skills/vetkit/SKILL.md) is the routing playbook for agents: which subcommand for which situation, how to read exit codes, what to do when a tool is missing.
+[`skills/vetkit/SKILL.md`](skills/vetkit/SKILL.md) is the routing playbook for agents: which subcommand for which situation, how to read exit codes, what to do when a tool is missing. Install it with `npx skills add xiaoyuzhou21/vetkit`, or drop it into your agent's skills directory by hand.
 
 ## Badge
 

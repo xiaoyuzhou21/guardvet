@@ -6,6 +6,33 @@
 
 > 本项目是 xiaoyuzhou21 的开源工具箱，与 vetkit.dev 无关。
 
+## 自助下载 · 四个入口，挑一个就行
+
+1. **可视化 App（不用敲命令）**——拖文件、点按钮就能查，适合不想碰终端的人：去 [Releases 下载页](https://github.com/xiaoyuzhou21/vetkit/releases)，找 `app-v*` 版本里对应你系统的文件。**App 未做代码签名/公证**，系统可能拦截首次打开（见下表），请只从本仓库 Releases 下载。
+2. **主 Skill（给 agent 的路由规程）**——教 agent 什么场景跑哪个检查、怎么读退出码：`npx skills add xiaoyuzhou21/vetkit`。Skill 只是规程，真正执行检查仍靠 CLI 与各独立工具。
+3. **主 MCP（给 agent 的工具接口）**——先装下面的 CLI，再把这段 JSON 粘进你的 MCP 配置，一个服务器聚合全部工具：`{"mcpServers":{"vetkit":{"command":"vetkit","args":["mcp"]}}}`
+4. **CLI（终端 / 脚本 / CI）**——一键脚本或 cargo 二选一，装完跑 `vetkit doctor` 看还缺哪些工具：
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh   # macOS / Linux
+   cargo install vetkit                                                                    # 有 Rust 工具链时
+   ```
+
+   Windows PowerShell：`irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex`
+
+### 下载表：每个文件是干嘛的
+
+文件名以 [Releases 页](https://github.com/xiaoyuzhou21/vetkit/releases) `app-v*` 版本实际列出的为准：
+
+| 文件 | 平台 | 干嘛的 / 怎么用 |
+|---|---|---|
+| `*.dmg` | macOS | 可视化 App 安装镜像：双击挂载，把 App 拖进「应用程序」。未签名/未公证，首次打开被拦时在 Finder 里右键 App →「打开」 |
+| `*-setup.exe` | Windows | 可视化 App 安装程序：双击按向导装。未签名，SmartScreen 拦截时点「更多信息」→「仍要运行」 |
+| `*.deb` | Debian / Ubuntu | 可视化 App 系统包：`sudo apt install ./文件名.deb` |
+| `*.AppImage` | 其他 Linux | 可视化 App 便携包：`chmod +x 文件名.AppImage` 后直接运行，不用安装 |
+| CLI 平台压缩包（`vetkit-*`） | macOS / Linux / Windows | 命令行版预编译包：解压后把 `vetkit` 放进 PATH；一键脚本装的就是这个 |
+| `SHA256SUMS.txt` | 全部 | 校验文件：核对下载文件有没有被改动/损坏，`sha256sum -c SHA256SUMS.txt`（macOS 用 `shasum -a 256 -c`） |
+
 > 让 AI 帮你装，一句话：`帮我安装 vetkit：curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh，装完跑 vetkit doctor 看还缺哪些工具`
 
 vetkit 是**聚合层**，不是把所有工具塞进一个二进制：子命令转发给已安装的独立工具、原样透传参数和退出码；工具没装时给出中文一键安装命令，绝不假装能跑。每个工具仍可独立安装、独立使用，vetkit 只是统一入口。
@@ -80,7 +107,7 @@ MCP Registry name: `mcp-name: io.github.xiaoyuzhou21/vetkit`（运行 / run: `ve
 
 ## Skill（给 agent 的路由规程）
 
-仓内 [`skills/vetkit/SKILL.md`](skills/vetkit/SKILL.md) 是一份路由规程：什么场景跑哪个子命令、怎么读退出码、缺工具怎么办。把它放进 agent 的 skills 目录即可。
+仓内 [`skills/vetkit/SKILL.md`](skills/vetkit/SKILL.md) 是一份路由规程：什么场景跑哪个子命令、怎么读退出码、缺工具怎么办。一键装：`npx skills add xiaoyuzhou21/vetkit`，或手动把它放进 agent 的 skills 目录。
 
 ## 规范套件
 
