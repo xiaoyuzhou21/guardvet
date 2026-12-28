@@ -818,7 +818,12 @@ impl Json {
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
+    depth: usize,
 }
+
+/// JSON 嵌套深度上限：MCP 请求与 agent 配置都经此解析，深嵌套输入
+/// 不能靠递归把服务器/安装流程栈溢出崩掉；超限按解析失败处理。
+const MAX_JSON_DEPTH: usize = 128;
 
 impl<'a> Parser<'a> {
     fn ws(&mut self) {
@@ -831,53 +836,65 @@ impl<'a> Parser<'a> {
         self.b.get(self.i).copied()
     }
     fn value(&mut self) -> Option<Json> {
+        if self.depth > MAX_JSON_DEPTH {
+            return None;
+        }
         match self.peek()? {
             b'{' => {
                 self.i += 1;
+                self.depth += 1;
                 let mut pairs = Vec::new();
                 if self.peek() == Some(b'}') {
                     self.i += 1;
+                    self.depth -= 1;
                     return Some(Json::Obj(pairs));
                 }
-                loop {
-                    let key = match self.value()? {
-                        Json::Str(s) => s,
-                        _ => return None,
+                let out = loop {
+                    let key = match self.value() {
+                        Some(Json::Str(s)) => s,
+                        _ => break None,
                     };
                     if self.peek() != Some(b':') {
-                        return None;
+                        break None;
                     }
                     self.i += 1;
-                    let val = self.value()?;
+                    let Some(val) = self.value() else { break None };
                     pairs.push((key, val));
-                    match self.peek()? {
-                        b',' => self.i += 1,
-                        b'}' => {
+                    match self.peek() {
+                        Some(b',') => self.i += 1,
+                        Some(b'}') => {
                             self.i += 1;
-                            return Some(Json::Obj(pairs));
+                            break Some(Json::Obj(pairs));
                         }
-                        _ => return None,
+                        _ => break None,
                     }
-                }
+                };
+                self.depth -= 1;
+                out
             }
             b'[' => {
                 self.i += 1;
+                self.depth += 1;
                 let mut items = Vec::new();
                 if self.peek() == Some(b']') {
                     self.i += 1;
+                    self.depth -= 1;
                     return Some(Json::Arr(items));
                 }
-                loop {
-                    items.push(self.value()?);
-                    match self.peek()? {
-                        b',' => self.i += 1,
-                        b']' => {
+                let out = loop {
+                    let Some(item) = self.value() else { break None };
+                    items.push(item);
+                    match self.peek() {
+                        Some(b',') => self.i += 1,
+                        Some(b']') => {
                             self.i += 1;
-                            return Some(Json::Arr(items));
+                            break Some(Json::Arr(items));
                         }
-                        _ => return None,
+                        _ => break None,
                     }
-                }
+                };
+                self.depth -= 1;
+                out
             }
             b'"' => self.string().map(Json::Str),
             b't' => self.lit("true").map(|_| Json::Bool(true)),
@@ -974,6 +991,7 @@ fn parse_json(s: &str) -> Option<Json> {
     let mut p = Parser {
         b: s.as_bytes(),
         i: 0,
+        depth: 0,
     };
     let v = p.value()?;
     p.ws();
@@ -1078,17 +1096,41 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
     let arguments = params.and_then(|p| p.get("arguments"));
     let mut extra: Vec<String> = Vec::new();
     if let Some(a) = arguments {
+        // 参数类型不对就明确报错，绝不静默丢弃后拿残缺参数去跑工具
+        // （那会查错文件/漏参数还报成功）。
+        let bad = |what: &str| -> (String, bool) {
+            (
+                lang.t(
+                    &format!("参数类型错误：{}；未执行任何工具。", what),
+                    &format!("Invalid argument type: {}; no tool was run.", what),
+                )
+                .to_string(),
+                true,
+            )
+        };
+        if !matches!(a, Json::Obj(_)) {
+            return bad("arguments 必须是对象 / arguments must be an object");
+        }
         if t.file_arg {
-            if let Some(f) = a.get("file").and_then(|v| v.as_str()) {
-                extra.push(f.to_string());
+            match a.get("file") {
+                Some(Json::Str(f)) => extra.push(f.clone()),
+                Some(_) => return bad("file 必须是字符串 / file must be a string"),
+                None => {}
             }
         }
-        if let Some(Json::Arr(items)) = a.get("args") {
-            for it in items {
-                if let Some(s) = it.as_str() {
-                    extra.push(s.to_string());
+        match a.get("args") {
+            Some(Json::Arr(items)) => {
+                for it in items {
+                    match it {
+                        Json::Str(s) => extra.push(s.clone()),
+                        _ => {
+                            return bad("args 必须是字符串数组 / args must be an array of strings")
+                        }
+                    }
                 }
             }
+            Some(_) => return bad("args 必须是字符串数组 / args must be an array of strings"),
+            None => {}
         }
     }
     // doctor / image / course 不走 route（内部或特殊处理），捕获其文本输出。
@@ -1243,11 +1285,20 @@ fn mcp_server(lang: Lang) -> i32 {
         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let response: Option<String> = match method {
             "initialize" => {
-                let proto = req
+                // 协议版本协商：只回自己真支持的版本（与 sendvet 同表），
+                // 客户端报未知/未来版本时回最新支持版，不原样回显假装支持。
+                const MCP_VERSIONS: [&str; 4] =
+                    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+                let asked = req
                     .get("params")
                     .and_then(|p| p.get("protocolVersion"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("2024-11-05");
+                    .unwrap_or("");
+                let proto = if MCP_VERSIONS.contains(&asked) {
+                    asked
+                } else {
+                    MCP_VERSIONS[0]
+                };
                 Some(rpc_result(
                     &id,
                     &format!(

@@ -1,3 +1,10 @@
+## v0.4.3 — 2026-12-29
+
+- MCP 协议版本协商：`initialize` 只回真支持的版本（2025-11-25/2025-06-18/2025-03-26/2024-11-05，与 sendvet 同表），客户端报未知/未来版本时回最新支持版，不再原样回显假装支持。
+- MCP 参数类型错误明确报错：`file` 非字符串、`args` 非字符串数组、`arguments` 非对象时返回 isError 且不执行任何工具，此前静默丢弃后会拿残缺参数跑（查错文件/漏参数还可能报成功）。
+- JSON 解析深度上限 128：深嵌套 MCP 请求或 agent 配置不再靠递归栈溢出崩服务器/安装流程，超限按解析失败处理、后续请求照答。
+- MCP protocol negotiation (unknown versions get the latest supported, not an echo), invalid argument types now error without running any tool instead of being silently dropped, and JSON parsing is depth-capped at 128 so deeply nested input cannot crash the server.
+
 ## v0.4.2 — 2026-12-29
 
 - doctor 抗挂死：探工具版本加 2 秒超时，PATH 上有挂死/等输入的同名坏二进制时杀掉并报版本未知（工具仍算已装），doctor 与 MCP doctor 不再跟着无限挂。

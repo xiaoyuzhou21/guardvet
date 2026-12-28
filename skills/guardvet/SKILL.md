@@ -5,7 +5,7 @@ license: MIT
 compatibility: "需要 guardvet 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，guardvet 本身不内嵌检查逻辑。Requires the guardvet binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.4.2"
+  version: "0.4.3"
   homepage: "https://github.com/xiaoyuzhou21/guardvet"
 ---
 

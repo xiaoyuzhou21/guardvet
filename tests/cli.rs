@@ -367,3 +367,60 @@ fn mcp_truncates_long_chinese_output_without_panic() {
         "server did not answer ping after truncation"
     );
 }
+
+/// MCP 健壮性：未知协议版本不原样回显（协商回支持版）；参数类型
+/// 错误明确报错且不执行工具；深嵌套 JSON 不崩服务器、后续请求照答。
+#[test]
+fn mcp_negotiates_protocol_and_rejects_bad_args() {
+    let home = temp_dir("mcphome2");
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", "/nonexistent-guardvet-test")
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2999-01-01"}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"check_svg","arguments":{{"file":123,"args":[456]}}}}}}"#
+        )
+        .unwrap();
+        let deep = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":{}{}}}",
+            "[".repeat(5000),
+            "]".repeat(5000)
+        );
+        writeln!(stdin, "{}", deep).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":4,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "mcp server crashed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "one reply per request: {}", stdout);
+    assert!(
+        !lines[0].contains("2999-01-01") && lines[0].contains("2025-11-25"),
+        "protocol must be negotiated, not echoed: {}",
+        lines[0]
+    );
+    assert!(lines[1].contains("\"isError\":true"), "{}", lines[1]);
+    assert!(lines[1].contains("参数类型错误"), "{}", lines[1]);
+    assert!(
+        lines[2].contains("-32700"),
+        "deep JSON parse error: {}",
+        lines[2]
+    );
+    assert!(
+        lines[3].contains("\"id\":4"),
+        "server alive after deep JSON"
+    );
+}
