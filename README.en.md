@@ -1,6 +1,10 @@
-# vetkit — one entry point for the vet tool family
+# vetkit — a safety-check toolbox for agents
 
-**One binary, one MCP server, one routing Skill. Chinese by default, `--lang en` for English.**
+![守验 vetkit](assets/vetkit-wordmark-dark.svg)
+
+**Check before you act.** Three flagships guard three gates: [pipefit](https://github.com/xiaoyuzhou21/pipefit) lints Claude Code / Codex skill packs, [unpackvet](https://github.com/xiaoyuzhou21/unpackvet) vets archives before extraction, and [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub) governs context pollution. Everything else lives behind one entry point — one binary, one MCP server, one routing Skill. Chinese by default, `--lang en` for English. Passing a check is not a safety guarantee; each tool states what it did not check.
+
+> This is xiaoyuzhou21's open-source toolbox, not affiliated with vetkit.dev.
 
 > Let your AI install it, one sentence: `Install vetkit for me: curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh, then run vetkit doctor to see which tools are still missing`
 
@@ -28,7 +32,7 @@ vetkit is an **aggregation layer**, not a bundle: subcommands forward to the ind
 
 All arguments except `--lang zh|en` (any position, default Chinese) pass through verbatim; see each tool's own `--help` for its flags and exit codes. Exit codes are the target tool's own; 127 = tool not installed, 2 = usage error, `doctor` exits 1 when something is missing.
 
-Not merged in: [pipefit](https://github.com/xiaoyuzhou21/pipefit) (independent mainline), descfit (merging into pipefit describe), enclofit (hardware-toy corner).
+Flagships keep their own repos: [pipefit](https://github.com/xiaoyuzhou21/pipefit) (all-in mainline; descfit merged into pipefit describe), [unpackvet](https://github.com/xiaoyuzhou21/unpackvet), [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub) — also reachable via vetkit subcommands. enclofit is a hardware toy, cut off from this brand. sendvet / allowvet are in maintenance mode, still usable.
 
 ## Install
 
@@ -63,6 +67,14 @@ Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `che
 ## Skill
 
 [`skills/vetkit/SKILL.md`](skills/vetkit/SKILL.md) is the routing playbook for agents: which subcommand for which situation, how to read exit codes, what to do when a tool is missing.
+
+## Badge
+
+Projects checked with vetkit may show (it means a check was run, not a safety certification):
+
+```markdown
+[![vetkit checked](https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/assets/badge-vetkit-checked.svg)](https://github.com/xiaoyuzhou21/vetkit)
+```
 
 ## Honest limits
 

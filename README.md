@@ -1,6 +1,10 @@
-# vetkit — vet 系工具统一入口
+# 守验 vetkit — agent 安全检查工具箱
 
-**一个二进制、一个 MCP 服务器、一个路由 Skill，把 vet 系工具聚合到同一组子命令下。中文默认，英文可选。**
+![守验 vetkit](assets/vetkit-wordmark-dark.svg)
+
+**动手之前，先检查一下。** 三旗舰守三道门：[pipefit](https://github.com/xiaoyuzhou21/pipefit) 查 Claude Code / Codex 技能包、[unpackvet](https://github.com/xiaoyuzhou21/unpackvet) 查压缩包（解压前体检）、[ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub) 治上下文污染；其余工具都收在 vetkit 一个入口里——一个二进制、一个 MCP 服务器、一个路由 Skill。中文默认，英文可选。检查通过不等于绝对安全，没查的范围各工具会明说。
+
+> 本项目是 xiaoyuzhou21 的开源工具箱，与 vetkit.dev 无关。
 
 > 让 AI 帮你装，一句话：`帮我安装 vetkit：curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh，装完跑 vetkit doctor 看还缺哪些工具`
 
@@ -28,7 +32,7 @@ vetkit 是**聚合层**，不是把所有工具塞进一个二进制：子命令
 
 参数除 `--lang zh|en`（任意位置，默认中文）外原样转发；各工具自己的 `--help` 看完整参数与退出码。退出码透传目标工具；工具未安装为 127，用法错误为 2，`doctor` 有缺失为 1。
 
-不并入：[pipefit](https://github.com/xiaoyuzhou21/pipefit)（独立主线）、descfit（合并 pipefit describe 在途）、enclofit（硬件玩具分区）。
+旗舰独立仓：[pipefit](https://github.com/xiaoyuzhou21/pipefit)（all-in 主线，descfit 已合并为 pipefit describe）、[unpackvet](https://github.com/xiaoyuzhou21/unpackvet)、[ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub)——也可经 vetkit 子命令调用。enclofit 是硬件玩具，与本品牌切割，仅挂链接。sendvet / allowvet 为维护模式，照常可用。
 
 ## 安装
 
@@ -87,6 +91,16 @@ vetkit 自己的 manifest/1（`doctor --json` 清单 + 路由/退出码
 契约）。pipefit 的 skill-lint/1 还带分数徽章规范（静态 SVG /
 shields 端点 JSON），贴一行进 README 即可。
 
+## 徽章
+
+跑过守验检查的项目可以贴（只表示跑过检查，不是安全认证）：
+
+```markdown
+[![vetkit checked](https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/assets/badge-vetkit-checked.svg)](https://github.com/xiaoyuzhou21/vetkit)
+```
+
+中文版 `assets/badge-vetkit-checked-zh.svg`；pipefit 分数徽章模板 `assets/badge-pipefit-score.svg`（分数须可复现，禁止手填）。
+
 ## 诚实边界
 
 - vetkit 不内嵌任何检查逻辑，检查质量取决于各独立工具；vetkit 只保证路由、退出码透传和缺失提示。
@@ -100,7 +114,7 @@ shields 端点 JSON），贴一行进 README 即可。
 
 ## English
 
-**vetkit — one entry point for the vet tool family.** One binary, one MCP server, one routing Skill. Chinese by default, `--lang en` for English.
+**vetkit — a safety-check toolbox for agents. Check before you act.** Flagships: pipefit (skill-pack lint), unpackvet (archive vetting), ctxscrub (context governance). One binary, one MCP server, one routing Skill. Chinese by default, `--lang en` for English. Not affiliated with vetkit.dev.
 
 vetkit is an aggregation layer: subcommands forward to the independently installed tools and pass through arguments and exit codes verbatim. If a tool is missing, vetkit prints a one-line install command instead of pretending to run. It embeds no checking logic of its own.
 
@@ -108,6 +122,6 @@ Subcommands: `check archive|office|svg|csv` (unpackvet / sendvet / svgvet / moji
 
 Install: `curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.sh | sh` (macOS/Linux), `irm https://raw.githubusercontent.com/xiaoyuzhou21/vetkit/main/install.ps1 | iex` (Windows), `cargo install vetkit`, or a prebuilt binary from [Releases](https://github.com/xiaoyuzhou21/vetkit/releases) verified against `SHA256SUMS.txt`. Then run `vetkit doctor`.
 
-Not merged in: pipefit (independent mainline), descfit (merging into pipefit describe), enclofit (hardware-toy corner).
+Flagships keep their own repos: pipefit (descfit merged into pipefit describe), unpackvet, ctxscrub. enclofit is a hardware toy, cut off from this brand. sendvet / allowvet are in maintenance mode.
 
 Full English README: [README.en.md](README.en.md). License: MIT.

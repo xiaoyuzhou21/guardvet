@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96" role="img" aria-label="守验 vetkit">
+<rect width="360" height="96" rx="16" fill="#0F1115"/>
+<path d="M48 14 L76 24 V46 C76 64 64 76 48 84 C32 76 20 64 20 46 V24 Z" fill="none" stroke="#FFB84D" stroke-width="5" stroke-linejoin="round"/>
+<path d="M34 48 L44 58 L64 36" fill="none" stroke="#2FBF8F" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="92" y="46" font-family="system-ui,'PingFang SC','Microsoft YaHei',sans-serif" font-size="30" font-weight="700" fill="#F7F3EA">守验 <tspan fill="#FFB84D">vetkit</tspan></text>
+<text x="93" y="72" font-family="system-ui,'PingFang SC','Microsoft YaHei',sans-serif" font-size="14" fill="#9AA3B2">agent 安全检查工具箱 · 动手之前，先检查一下</text>
+</svg>
