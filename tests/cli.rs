@@ -292,3 +292,78 @@ fn mcp_does_not_duplicate_lang() {
     );
     assert_eq!(stdout.matches("--lang").count(), 1, "{}", stdout);
 }
+
+/// PATH 上挂死的同名坏二进制不能把 doctor 一起挂死：
+/// 探版本 2 秒超时后杀掉，工具仍报 found、版本为 null。
+#[cfg(unix)]
+#[test]
+fn doctor_survives_hung_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-hung");
+    let fake = dir.join("svgvet");
+    std::fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-hung");
+    let start = std::time::Instant::now();
+    let out = guardvet()
+        .args(["doctor", "--json"])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "doctor hung on a hung tool: {:?}",
+        start.elapsed()
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"name\":\"svgvet\",\"kind\":\"cli\",\"found\":true"),
+        "{}",
+        stdout
+    );
+    assert!(stdout.contains("\"version\":null"), "{}", stdout);
+}
+
+/// MCP 工具输出超长且含中文时按字符边界截断，不能 panic 崩服务器。
+#[cfg(unix)]
+#[test]
+fn mcp_truncates_long_chinese_output_without_panic() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-big");
+    let fake = dir.join("svgvet");
+    // 输出约 300KB 中文（每字 3 字节，200000 切点必落字符中间概率高）
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ni=0; while [ $i -lt 100001 ]; do printf '检'; i=$((i+1)); done; echo\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-big");
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"check_svg","arguments":{{"file":"a.svg"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "mcp server crashed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("输出过长"), "truncation note missing");
+    assert!(
+        stdout.contains("\"id\":2"),
+        "server did not answer ping after truncation"
+    );
+}

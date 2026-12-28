@@ -559,12 +559,33 @@ struct DoctorRow {
     hint: Option<String>,
 }
 
+/// 探版本带 2 秒超时：PATH 上若有个挂死/等输入的同名坏二进制，
+/// doctor（和 MCP doctor）不能跟着无限挂。超时就杀掉、版本报未知，
+/// 工具仍算 found（装了但探不出版本），不假装没装也不假装正常。
 fn probe_version(path: &Path) -> Option<String> {
-    let out = Command::new(path)
+    let mut child = Command::new(path)
         .arg("--version")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+    let out = child.wait_with_output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().next()?.trim().to_string();
     if line.is_empty() {
@@ -1170,7 +1191,13 @@ fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
             }
             let code = status_code(&out.status);
             if text.len() > 200_000 {
-                text.truncate(200_000);
+                // 按字符边界截断：直接 truncate(200_000) 若切点落在
+                // 中文等多字节字符中间会 panic，MCP 服务器当场崩。
+                let mut cut = 200_000;
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                text.truncate(cut);
                 text.push_str(lang.t("\n…（输出过长，已截断）", "\n...(output truncated)"));
             }
             text.push_str(&format!("\n[exit {}]", code));

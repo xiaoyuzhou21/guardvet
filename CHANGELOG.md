@@ -1,3 +1,9 @@
+## v0.4.2 — 2026-12-29
+
+- doctor 抗挂死：探工具版本加 2 秒超时，PATH 上有挂死/等输入的同名坏二进制时杀掉并报版本未知（工具仍算已装），doctor 与 MCP doctor 不再跟着无限挂。
+- MCP 输出截断修崩溃：超长输出按字符边界截断，此前直接按字节切 200000，中文等多字节输出切点落字符中间会 panic 崩掉整个 MCP 服务器。
+- doctor no longer hangs on a hung tool binary (2s version-probe timeout, version reported unknown). MCP long-output truncation now cuts on a char boundary instead of panicking on multibyte (e.g. Chinese) output.
+
 ## v0.4.1 — 2026-12-28
 
 - 参数透传保真：`--` 之后的参数原样透传给底层工具，其中出现的 `--lang`/`--fix` 不再被 guardvet 吞掉或误判为自身开关；补发的 `--lang` 插到 `--` 之前，不会被底层工具当成文件名。子进程被信号杀死时按 shell 惯例透传 128+信号号（此前笼统报 1）。
