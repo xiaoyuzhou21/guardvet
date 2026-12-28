@@ -50,6 +50,12 @@ fn extract_lang(args: &[String]) -> Result<(Lang, Vec<String>), ()> {
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
+        if a == "--" {
+            // `--` 之后是给底层工具的位置参数，原样透传，
+            // 其中即使出现 --lang 也不再是 guardvet 的开关。
+            rest.extend(args[i..].iter().cloned());
+            break;
+        }
         if a == "--lang" {
             let v = args.get(i + 1).ok_or(())?;
             lang = parse_lang(v)?;
@@ -327,9 +333,15 @@ fn route(args: &[String]) -> Result<Invocation, ()> {
                 "svg" => Ok(inv("svgvet", &["check"], rest)),
                 "csv" => {
                     // --fix 是 guardvet 侧的开关：转到 mojivet fix（需 --out）。
-                    if rest.iter().any(|a| a == "--fix") {
-                        let rest: Vec<String> =
-                            rest.iter().filter(|a| *a != "--fix").cloned().collect();
+                    // 只认 `--` 之前的 --fix；其后是位置参数（如名为 --fix 的文件）。
+                    let sep = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+                    if rest[..sep].iter().any(|a| a == "--fix") {
+                        let rest: Vec<String> = rest
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, a)| *i >= sep || *a != "--fix")
+                            .map(|(_, a)| a.clone())
+                            .collect();
                         Ok(inv("mojivet", &["fix"], &rest))
                     } else {
                         Ok(inv("mojivet", &["check"], rest))
@@ -373,13 +385,32 @@ fn route(args: &[String]) -> Result<Invocation, ()> {
 /// 给转发参数补 --lang（工具已收到用户自带的 --lang 时不重复补：
 /// ingestvet/routeposter 等对重复 --lang 直接报错，MCP args 里可能自带）。
 fn append_lang(argv: &mut Vec<String>, lang: Lang) {
-    if !argv
+    // `--` 之后是位置参数：那里的 --lang 不算已带，补的 --lang 也
+    // 必须插到 `--` 之前，否则会被底层工具当成文件名。
+    let sep = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    if !argv[..sep]
         .iter()
         .any(|a| a == "--lang" || a.starts_with("--lang="))
     {
-        argv.push("--lang".to_string());
-        argv.push(lang.code().to_string());
+        argv.insert(sep, lang.code().to_string());
+        argv.insert(sep, "--lang".to_string());
     }
+}
+
+/// 子进程退出码透传：正常退出用其码；被信号杀死（Unix）按 shell
+/// 惯例报 128+信号号，不笼统报 1，免得调用方分不清失败原因。
+fn status_code(status: &std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return 128 + sig;
+        }
+    }
+    1
 }
 
 /// 转发执行：继承 stdio，透传退出码。工具缺失 → 安装提示 + 127。
@@ -394,7 +425,7 @@ fn exec_invocation(iv: &Invocation, lang: Lang) -> i32 {
         append_lang(&mut argv, lang);
     }
     match Command::new(&path).args(&argv).status() {
-        Ok(status) => status.code().unwrap_or(1),
+        Ok(status) => status_code(&status),
         Err(e) => {
             eprintln!(
                 "{}",
@@ -444,7 +475,7 @@ fn exec_course(rest: &[String], lang: Lang) -> i32 {
             let py = locate("python3").or_else(|| locate("python"));
             match py {
                 Some(py) => match Command::new(&py).arg(&p).args(rest).status() {
-                    Ok(s) => s.code().unwrap_or(1),
+                    Ok(s) => status_code(&s),
                     Err(e) => {
                         eprintln!("coursevet: {}", e);
                         127
@@ -463,7 +494,7 @@ fn exec_course(rest: &[String], lang: Lang) -> i32 {
             }
         }
         Some(p) => match Command::new(&p).args(rest).status() {
-            Ok(s) => s.code().unwrap_or(1),
+            Ok(s) => status_code(&s),
             Err(e) => {
                 eprintln!("coursevet: {}", e);
                 127
@@ -1137,7 +1168,7 @@ fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
                 }
                 text.push_str(&err);
             }
-            let code = out.status.code().unwrap_or(1);
+            let code = status_code(&out.status);
             if text.len() > 200_000 {
                 text.truncate(200_000);
                 text.push_str(lang.t("\n…（输出过长，已截断）", "\n...(output truncated)"));
@@ -2065,6 +2096,31 @@ mod tests {
         assert_eq!(lang, Lang::Zh);
         assert!(extract_lang(&v(&["--lang", "fr"])).is_err());
         assert!(extract_lang(&v(&["--lang"])).is_err());
+    }
+
+    #[test]
+    fn double_dash_args_pass_through_verbatim() {
+        // `--` 后的 --lang 是位置参数，不被 guardvet 吞掉也不改语言
+        let (lang, rest) = extract_lang(&v(&["check", "csv", "--", "--lang", "en"])).unwrap();
+        assert_eq!(lang, Lang::Zh);
+        assert_eq!(rest, v(&["check", "csv", "--", "--lang", "en"]));
+        // `--` 后的 --fix 不是 guardvet 开关，不转 mojivet fix
+        assert_eq!(
+            route(&v(&["check", "csv", "--", "--fix"])).unwrap(),
+            inv("mojivet", &["check"], &v(&["--", "--fix"]))
+        );
+        // 补的 --lang 插到 `--` 之前
+        let mut argv = v(&["check", "--", "-weird.csv"]);
+        append_lang(&mut argv, Lang::En);
+        assert_eq!(argv, v(&["check", "--lang", "en", "--", "-weird.csv"]));
+        // `--` 后的 --lang 不算已带，仍要补
+        let mut argv = v(&["check", "--", "--lang"]);
+        append_lang(&mut argv, Lang::Zh);
+        assert_eq!(argv, v(&["check", "--lang", "zh", "--", "--lang"]));
+        // 已带 --lang 不重复补
+        let mut argv = v(&["check", "--lang=en", "a.csv"]);
+        append_lang(&mut argv, Lang::Zh);
+        assert_eq!(argv, v(&["check", "--lang=en", "a.csv"]));
     }
 
     #[test]

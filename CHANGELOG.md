@@ -1,3 +1,8 @@
+## v0.4.1 — 2026-12-28
+
+- 参数透传保真：`--` 之后的参数原样透传给底层工具，其中出现的 `--lang`/`--fix` 不再被 guardvet 吞掉或误判为自身开关；补发的 `--lang` 插到 `--` 之前，不会被底层工具当成文件名。子进程被信号杀死时按 shell 惯例透传 128+信号号（此前笼统报 1）。
+- Verbatim passthrough after `--`: a `--lang`/`--fix` there is a positional argument, not a guardvet switch; the forwarded `--lang` is inserted before `--`. Signal-killed children now report 128+signal instead of a generic 1.
+
 ## v0.4.0 — 2026-12-28
 
 - 改名：vetkit → guardvet（守验），因 vetkit.dev 已是成熟商业品牌。GitHub 仓库、二进制、crates.io 包、MCP server 名、主 Skill 目录、App 全部同步新名；旧 GitHub 链接自动跳转，crates.io 旧包 vetkit 保留但不再更新。`GUARDVET_HOME` 为新环境变量名，旧 `VETKIT_HOME` 仍兼容。

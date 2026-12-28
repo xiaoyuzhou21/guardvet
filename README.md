@@ -60,7 +60,7 @@ guardvet 是**聚合层**，不是把所有工具塞进一个二进制：子命�
 | `guardvet uninstall <agent> [--yes]` | — | 从指定 agent 卸载 guardvet（回滚） |
 | `guardvet mcp` | — | 单 MCP 服务器（stdio），全部子命令聚合为工具 |
 
-参数除 `--lang zh|en`（任意位置，默认中文；全部 CLI 工具都会收到语言转发，coursevet Skill 除外）外原样转发；各工具自己的 `--help` 看完整参数与退出码。退出码透传目标工具；工具未安装为 127，用法错误为 2，`doctor` 有缺失为 1。
+参数除 `--lang zh|en`（`--` 之前任意位置，默认中文；全部 CLI 工具都会收到语言转发，coursevet Skill 除外）外原样转发，`--` 之后的参数一律原样透传给底层工具；各工具自己的 `--help` 看完整参数与退出码。退出码透传目标工具；工具未安装为 127，用法错误为 2，`doctor` 有缺失为 1。
 
 旗舰独立仓：[pipefit](https://github.com/xiaoyuzhou21/pipefit)（all-in 主线，descfit 已合并为 pipefit describe）、[unpackvet](https://github.com/xiaoyuzhou21/unpackvet)、[ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub)——也可经 guardvet 子命令调用。enclofit 是硬件玩具，与本品牌切割，仅挂链接。sendvet / allowvet 为维护模式，照常可用。
 
