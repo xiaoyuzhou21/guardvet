@@ -46,7 +46,7 @@ guardvet is an **aggregation layer**, not a bundle: subcommands forward to the i
 | `guardvet check svg <file>` | svgvet | Security + quality vetting for AI-generated SVG |
 | `guardvet check csv <file>` | mojivet | Chinese CSV mojibake / long-number / formula-injection check (`--fix --out <new>` to fix) |
 | `guardvet audit allow [path]` | allowvet | Audit agent allowlists for silent allows |
-| `guardvet audit [--policy strict\|standard\|report-only] [--evidence <ledger>] <files...>` | **guardvet-native** | Unified cross-tool audit: dispatch a batch by extension, one report, policy gate, hash-chain evidence ledger (`--verify-evidence`; altering any record breaks the chain); missing/skipped never pass, strict requires evidence |
+| `guardvet audit [--policy strict\|standard\|report-only] [--evidence <ledger>] <files...>` | **guardvet-native** | Unified cross-tool audit: dispatch a batch by extension, one report, policy gate, hash-chain evidence ledger (`--verify-evidence`; altering any record breaks the chain); missing/skipped never pass, strict requires evidence; the existing ledger is verified before appending (a broken chain refuses the append), and file hashes are full streaming SHA-256 with no size cap |
 | `guardvet ingest pack\|verify\|...` | ingestvet | Deterministic pack + receipt before feeding files to an agent |
 | `guardvet receipt seal\|verify\|...` | receiptvet | Deterministic receipt ledger (receipt/1) + taint authorization (taint/1) |
 | `guardvet probe run\|batch\|doctor` | probevet | Bounded parallel command runner |

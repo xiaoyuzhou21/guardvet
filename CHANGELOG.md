@@ -1,3 +1,8 @@
+## v0.5.1 — 2026-12-30
+
+- 修复 #1：`guardvet audit --evidence` 追加前先复核已有账本哈希链——链已断/格式坏/读不了时拒绝追加、门禁不通过（退出码 1/3），不再把新证据接到不可信的链上还报「全部通过」；账本不存在或为空按新链处理。文件哈希改为流式 SHA-256 去掉 64MiB 上限，证据里始终是被审文件全量哈希；strict 下哈希缺失（文件读不了）算不完整、不通过。空账本 `--verify-evidence` 明示「为空：0 条（尚无证据）」。路由 Skill 补 `guardvet audit` 行与 MCP `audit_files`。
+- Fix #1: `guardvet audit --evidence` now verifies the existing ledger chain before appending — a broken/malformed/unreadable ledger refuses the append and fails the gate (exit 1/3) instead of chaining new evidence onto an untrusted ledger and reporting all-pass; a missing or empty ledger starts a new chain. File hashing is now streaming SHA-256 with no 64MiB cap, so evidence always carries the full file hash; under strict a missing hash (unreadable file) is incomplete and fails. `--verify-evidence` on an empty ledger says so explicitly. Routing Skill gains the `guardvet audit` row and MCP `audit_files`.
+
 ## v0.5.0 — 2026-12-29
 
 - 新增 guardvet 自有编排 `guardvet audit`：按扩展名把一批文件分发给对应工具（zip/tar/gz/tgz→unpackvet、docx/xlsx/pptx→sendvet、svg→svgvet、csv→mojivet），汇总统一报告（人读/`--json`），策略门禁 `--policy strict|standard|report-only`；工具缺失标 missing、不支持格式标 skipped，都不算通过。`--evidence <账本>` 把每次运行追加进哈希链证据账本 guardvet-evidence/1（文件与工具输出 SHA-256 + 上条哈希），`--verify-evidence` 复核、改任何一条即断链；strict 必须带证据。MCP 新增第 15 个工具 `audit_files`。

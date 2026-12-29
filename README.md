@@ -46,7 +46,7 @@ guardvet 是**聚合层**，不是把所有工具塞进一个二进制：子命�
 | `guardvet check svg <文件>` | svgvet | AI 生成 SVG 入库前安全+质量双轴审查 |
 | `guardvet check csv <文件>` | mojivet | 中文 CSV 乱码/长数字/公式注入检查（`--fix --out 新文件` 修复） |
 | `guardvet audit allow [路径]` | allowvet | 审计 agent 放行白名单，找静默放行 |
-| `guardvet audit [--policy strict\|standard\|report-only] [--evidence <账本>] <文件...>` | **guardvet 自有** | 跨工具统一体检：按扩展名分发一批文件、统一报告、策略门禁、哈希链证据账本（`--verify-evidence` 复核，改一条就断链）；缺失/skipped 不算通过，strict 必须带证据 |
+| `guardvet audit [--policy strict\|standard\|report-only] [--evidence <账本>] <文件...>` | **guardvet 自有** | 跨工具统一体检：按扩展名分发一批文件、统一报告、策略门禁、哈希链证据账本（`--verify-evidence` 复核，改一条就断链）；缺失/skipped 不算通过，strict 必须带证据；追加前先复核已有账本，断链拒绝追加不报通过，文件哈希流式全量无大小上限 |
 | `guardvet ingest pack\|verify\|...` | ingestvet | 文件喂 agent 前确定性打包 + 回执对账 |
 | `guardvet receipt seal\|verify\|...` | receiptvet | 确定性回执账本 receipt/1 + 污点授权 taint/1 |
 | `guardvet probe run\|batch\|doctor` | probevet | 有界并行跑外部命令 |

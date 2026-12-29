@@ -25,19 +25,27 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-pub(crate) fn sha256_hex(data: &[u8]) -> String {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bitlen = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Sha256 {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total: 0,
+        }
     }
-    msg.extend_from_slice(&bitlen.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+
+    fn compress(h: &mut [u32; 8], chunk: &[u8]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -81,26 +89,64 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
             *hi = hi.wrapping_add(v);
         }
     }
-    h.iter().map(|x| format!("{:08x}", x)).collect()
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.h, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            Self::compress(&mut self.h, &data[..64]);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize(mut self) -> String {
+        let bitlen = self.total.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buf_len != 56 {
+            self.update(&[0]);
+        }
+        // 长度字段直接拼进最后一块（update 会改 total，故不用它）
+        self.buf[56..64].copy_from_slice(&bitlen.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.h, &block);
+        self.h.iter().map(|x| format!("{:08x}", x)).collect()
+    }
+}
+
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize()
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
-    // 流式读入内存上限 64MiB，超限只哈希前段并在调用方标注 bytes；
-    // 证据用途下超大文件如实返回 None，不冒充全量哈希。
+    // 流式哈希，无大小上限：证据里必须是被审文件的全量哈希；
+    // 读不了才返回 None（strict 下哈希缺失算不完整、不通过）。
     let mut f = std::fs::File::open(path).ok()?;
-    let mut data = Vec::new();
+    let mut h = Sha256::new();
     let mut buf = [0u8; 65536];
     loop {
         let n = f.read(&mut buf).ok()?;
         if n == 0 {
             break;
         }
-        if data.len() + n > 64 * 1024 * 1024 {
-            return None;
-        }
-        data.extend_from_slice(&buf[..n]);
+        h.update(&buf[..n]);
     }
-    Some(sha256_hex(&data))
+    Some(h.finalize())
 }
 
 // ---------------------------------------------------------------- 策略与分发
@@ -194,8 +240,15 @@ fn verdict(entries: &[Entry], policy: Policy) -> (bool, i32) {
     match policy {
         Policy::ReportOnly => (!bad && !incomplete, 0),
         Policy::Standard => (!bad && !incomplete, if bad || incomplete { 1 } else { 0 }),
-        // strict 与 standard 当前同门禁；strict 额外要求证据账本（见 run）。
-        Policy::Strict => (!bad && !incomplete, if bad || incomplete { 1 } else { 0 }),
+        // strict 额外要求：每条都有被审文件全量哈希（证据可复核），
+        // 哈希缺失（文件读不了）算不完整、不通过。
+        Policy::Strict => {
+            let no_hash = entries.iter().any(|e| e.file_sha256.is_none());
+            (
+                !bad && !incomplete && !no_hash,
+                if bad || incomplete || no_hash { 1 } else { 0 },
+            )
+        }
     }
 }
 
@@ -273,6 +326,16 @@ pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
         }
         prev = h;
     }
+    if n == 0 {
+        return (
+            lang.t(
+                "证据账本为空：0 条（尚无证据，链无从复核）",
+                "evidence ledger is empty: 0 records (no evidence yet)",
+            )
+            .to_string(),
+            0,
+        );
+    }
     (
         format!(
             "{}: {} {}",
@@ -339,6 +402,46 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
             .to_string(),
             2,
         );
+    }
+    // 追加前先复核已有账本：链已断/格式坏/读不了就拒绝追加、门禁不通过，
+    // 绝不把新证据接到不可信的链上还报通过。账本不存在或为空按新链处理。
+    if let Some(path) = &evidence {
+        let p = Path::new(path);
+        if p.exists() {
+            match std::fs::metadata(p) {
+                Ok(m) if m.len() == 0 => {}
+                Ok(_) => {
+                    let (msg, vcode) = verify_evidence(path, lang);
+                    if vcode != 0 {
+                        return (
+                            format!(
+                                "{}: {}（{}）",
+                                lang.t(
+                                    "已有证据账本不可信，拒绝追加，门禁不通过",
+                                    "existing evidence ledger is not trustworthy; refusing to append, gate fails"
+                                ),
+                                msg,
+                                path
+                            ),
+                            1,
+                        );
+                    }
+                }
+                Err(_) => {
+                    return (
+                        format!(
+                            "{}: {}",
+                            lang.t(
+                                "证据账本读不了，拒绝追加，门禁不通过",
+                                "cannot read evidence ledger; refusing to append, gate fails"
+                            ),
+                            path
+                        ),
+                        3,
+                    );
+                }
+            }
+        }
     }
     let mut entries = Vec::new();
     for file in &files {
@@ -538,6 +641,60 @@ mod tests {
         std::fs::write(&ledger, text.replacen("skipped", "pass", 1)).unwrap();
         let (_, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
         assert_eq!(code, 1);
+        // 断链账本拒绝追加：不报通过、不落新记录（issue #1）
+        let before = std::fs::read_to_string(&ledger).unwrap();
+        let (out, code) = execute(
+            &[
+                "--policy".into(),
+                "report-only".into(),
+                "--evidence".into(),
+                ledger.display().to_string(),
+                "x.rar".into(),
+            ],
+            Lang::Zh,
+        );
+        assert_eq!(code, 1);
+        assert!(out.contains("拒绝追加"));
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_streaming_matches_oneshot() {
+        // 跨块边界（55/56/64/65 字节与大块分片喂入）与一次性结果一致
+        for len in [0usize, 1, 55, 56, 57, 63, 64, 65, 119, 120, 128, 1000] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let mut h = Sha256::new();
+            for chunk in data.chunks(7) {
+                h.update(chunk);
+            }
+            assert_eq!(h.finalize(), sha256_hex(&data), "len={}", len);
+        }
+    }
+
+    #[test]
+    fn empty_ledger_is_explicit() {
+        let dir = std::env::temp_dir().join(format!("gv-audit-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("e.jsonl");
+        std::fs::write(&ledger, "").unwrap();
+        let (out, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
+        assert_eq!(code, 0);
+        assert!(out.contains("为空"));
+        // 空账本可正常起新链
+        let (_, code) = execute(
+            &[
+                "--policy".into(),
+                "report-only".into(),
+                "--evidence".into(),
+                ledger.display().to_string(),
+                "x.rar".into(),
+            ],
+            Lang::Zh,
+        );
+        assert_eq!(code, 0);
+        let (_, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
+        assert_eq!(code, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
