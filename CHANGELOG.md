@@ -1,3 +1,10 @@
+## v0.4.5 — 2026-12-29
+
+- install/uninstall 不再静默冲掉读不了的原配置：MCP 配置文件存在但读不了（非 UTF-8/无权限）时拒绝覆盖、退出 1 且不动任何文件。此前读取失败被当成空文件，原配置被冲掉还宣称「其余配置原样保留」；卸载也在动 Skill 前先算好 MCP 结果，不删一半再报失败。
+- MCP 输入严格化：未知/重复参数键明确报错不执行（参数名拼错不再被静默忽略后拿残缺参数跑），工具 schema 声明 `additionalProperties: false`；单条请求行上限 4MiB，超限整行排空回 parse error、后续请求照答，非 UTF-8 输入也不再让服务器退出。
+- CLI 未知参数不静默忽略：`doctor --jsoon`/`image meta extra`/`mcp extra` 一律用法错误退出 2。JSON 溢出数字（如 1e999）拒绝解析，不再回写非法 JSON。
+- install/uninstall refuse to overwrite an existing-but-unreadable MCP config (previously a read failure was treated as an empty file and the original config was silently replaced). MCP rejects unknown/duplicate argument keys, caps a single request line at 4MiB, and survives non-UTF-8 input. Unknown CLI arguments to doctor/image/mcp exit 2; overflowing JSON numbers are rejected.
+
 ## v0.4.4 — 2026-12-29
 
 - MCP 输出有界捕获：工具 stdout/stderr 各保留最多 200KB、其余排空丢弃并明示截断，退出码照常透传。此前无界收集完才截断，工具喷大输出时内存先被撑爆、MCP 服务器跟着崩；只读一条流还会让另一条写满管道堵死子进程。

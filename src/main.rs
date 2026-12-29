@@ -960,6 +960,8 @@ impl<'a> Parser<'a> {
             .ok()?
             .parse::<f64>()
             .ok()
+            // 1e999 之类溢出成 inf：dump 回去会写出非法 JSON，拒绝
+            .filter(|n: &f64| n.is_finite())
             .map(Json::Num)
     }
     fn string(&mut self) -> Option<String> {
@@ -1106,7 +1108,7 @@ fn mcp_tools_list(lang: Lang) -> String {
             ""
         };
         s.push_str(&format!(
-            "{{\"name\":\"{}\",\"description\":\"{}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{} \"args\":{{\"type\":\"array\",\"items\":{{\"type\":\"string\"}},\"description\":\"extra arguments passed through verbatim\"}}}}}}}}",
+            "{{\"name\":\"{}\",\"description\":\"{}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{{} \"args\":{{\"type\":\"array\",\"items\":{{\"type\":\"string\"}},\"description\":\"extra arguments passed through verbatim\"}}}},\"additionalProperties\":false}}}}",
             t.name,
             json_escape(lang.t(t.desc_zh, t.desc_en)),
             file_prop
@@ -1145,6 +1147,23 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
         };
         if !matches!(a, Json::Obj(_)) {
             return bad("arguments 必须是对象 / arguments must be an object");
+        }
+        // 未知/重复键明确报错：参数名拼错（如 flies）若被静默忽略，
+        // 工具会拿残缺参数跑、甚至报成功，比直接报错危险得多。
+        if let Json::Obj(pairs) = a {
+            let mut seen: Vec<&str> = Vec::new();
+            for (k, _) in pairs {
+                let known = k == "args" || (t.file_arg && k == "file");
+                if !known || seen.contains(&k.as_str()) {
+                    return bad(&format!(
+                        "未知或重复的参数 `{}`（可用：{}）/ unknown or duplicate argument `{}`",
+                        k,
+                        if t.file_arg { "file, args" } else { "args" },
+                        k
+                    ));
+                }
+                seen.push(k.as_str());
+            }
         }
         if t.file_arg {
             match a.get("file") {
@@ -1329,12 +1348,77 @@ fn rpc_error(id: &Json, code: i64, message: &str) -> String {
     )
 }
 
+/// MCP 单条请求上限（字节）：逐行读若无界，一条没换行的超大输入
+/// 能把服务器内存撑爆。超限的整行排空丢弃、回 parse error，
+/// 后续请求照答（与输出侧有界捕获对称）。
+const MCP_REQUEST_CAP: usize = 4 * 1024 * 1024;
+
+enum RequestLine {
+    Line(String),
+    TooLong,
+}
+
+fn read_request_line<R: BufRead>(reader: &mut R) -> Option<RequestLine> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut too_long = false;
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok(c) => c,
+            Err(_) => return None,
+        };
+        if chunk.is_empty() {
+            // EOF：有残行就交出去解析，空则结束
+            if buf.is_empty() && !too_long {
+                return None;
+            }
+            break;
+        }
+        let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            if buf.len() + take > MCP_REQUEST_CAP {
+                too_long = true;
+                buf.clear();
+                buf.shrink_to_fit();
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take);
+        if done {
+            break;
+        }
+    }
+    if too_long {
+        Some(RequestLine::TooLong)
+    } else {
+        // 非 UTF-8 输入按 parse error 处理，不让整台服务器退出
+        Some(RequestLine::Line(
+            String::from_utf8_lossy(&buf).into_owned(),
+        ))
+    }
+}
+
 /// MCP stdio 服务器：逐行 JSON-RPC。聚合全部子命令为工具。
 fn mcp_server(lang: Lang) -> i32 {
     let stdin = io::stdin();
+    let mut reader = stdin.lock();
     let mut out = io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    while let Some(req_line) = read_request_line(&mut reader) {
+        let line = match req_line {
+            RequestLine::Line(l) => l,
+            RequestLine::TooLong => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    rpc_error(&Json::Null, -32700, "request too large / 请求过大")
+                );
+                let _ = out.flush();
+                continue;
+            }
+        };
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -1721,6 +1805,17 @@ fn install_list(lang: Lang) -> i32 {
     0
 }
 
+/// 读已有配置文件：不存在 = None；存在但读不了（非 UTF-8/无权限）
+/// = Err，调用方必须拒绝覆盖——此前 read_to_string 失败被当成空
+/// 文件，原配置被静默冲掉还宣称「其余配置原样保留」。
+fn read_existing(path: &Path) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     let Some(home) = agent_home() else {
         eprintln!(
@@ -1736,7 +1831,29 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
 
     // 先算好 MCP 新内容（原文件坏了就停，绝不覆盖）。
     let mcp_new: Option<String> = if opts.mcp {
-        let existing = std::fs::read_to_string(&mcp_path).unwrap_or_default();
+        let existing = match read_existing(&mcp_path) {
+            Ok(v) => v.unwrap_or_default(),
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        &format!(
+                            "{} 的 MCP 配置 {} 存在但读不了（{}），拒绝覆盖。请先修好它再重试（guardvet 没动任何文件）。",
+                            a.name,
+                            mcp_path.display(),
+                            e
+                        ),
+                        &format!(
+                            "{}'s MCP config {} exists but cannot be read ({}); refusing to overwrite. Fix it first (guardvet changed nothing).",
+                            a.name,
+                            mcp_path.display(),
+                            e
+                        )
+                    )
+                );
+                return 1;
+            }
+        };
         let merged = if a.mcp_kind == "codex-toml" {
             Ok(merge_codex_toml(&existing))
         } else {
@@ -1913,6 +2030,48 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
     };
     let skill_dir = a.skills_dir.map(|d| join_rel(&home, d).join("guardvet"));
     let mcp_path = join_rel(&home, a.mcp_file);
+    // 先算好 MCP 卸载结果：配置读不了/不是合法 JSON 就在动任何
+    // 文件之前停下，不删一半 Skill 再报失败。
+    let mcp_removed: Option<String> = match read_existing(&mcp_path) {
+        Ok(None) => None,
+        Ok(Some(existing)) => {
+            if a.mcp_kind == "codex-toml" {
+                remove_codex_toml(&existing)
+            } else {
+                match remove_mcp_json(&existing) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        eprintln!(
+                            "{}",
+                            lang.t(
+                                "MCP 配置不是合法 JSON，未动任何文件。",
+                                "MCP config is not valid JSON; nothing was changed."
+                            )
+                        );
+                        return 1;
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "{}",
+                lang.t(
+                    &format!(
+                        "MCP 配置 {} 存在但读不了（{}），未动任何文件。",
+                        mcp_path.display(),
+                        e
+                    ),
+                    &format!(
+                        "MCP config {} exists but cannot be read ({}); nothing was changed.",
+                        mcp_path.display(),
+                        e
+                    )
+                )
+            );
+            return 1;
+        }
+    };
     println!(
         "{}",
         lang.t(
@@ -1975,26 +2134,8 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
             );
         }
     }
-    if mcp_path.is_file() {
-        let existing = std::fs::read_to_string(&mcp_path).unwrap_or_default();
-        let removed = if a.mcp_kind == "codex-toml" {
-            remove_codex_toml(&existing)
-        } else {
-            match remove_mcp_json(&existing) {
-                Ok(v) => v,
-                Err(_) => {
-                    eprintln!(
-                        "{}",
-                        lang.t(
-                            "MCP 配置不是合法 JSON，未动它。",
-                            "MCP config is not valid JSON; left untouched."
-                        )
-                    );
-                    return 1;
-                }
-            }
-        };
-        match removed {
+    {
+        match mcp_removed {
             Some(text) => match write_with_backup(&mcp_path, &text) {
                 Ok(_) => println!("  ✓ MCP {}", mcp_path.display()),
                 Err(e) => {
@@ -2179,10 +2320,36 @@ fn run(lang: Lang, args: &[String]) -> i32 {
             println!("guardvet {}", VERSION);
             0
         }
-        "doctor" => doctor(lang, rest.iter().any(|a| a == "--json")),
+        "doctor" => match rest {
+            [] => doctor(lang, false),
+            [a] if a == "--json" => doctor(lang, true),
+            _ => {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        "用法: guardvet doctor [--json]（未知参数不静默忽略）",
+                        "Usage: guardvet doctor [--json] (unknown arguments are not ignored)",
+                    )
+                );
+                2
+            }
+        },
         "install" => install_cmd(lang, rest, false),
         "uninstall" => install_cmd(lang, rest, true),
-        "mcp" => mcp_server(lang),
+        "mcp" => {
+            if rest.is_empty() {
+                mcp_server(lang)
+            } else {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        "用法: guardvet mcp（无参数，stdio JSON-RPC）",
+                        "Usage: guardvet mcp (no arguments, stdio JSON-RPC)",
+                    )
+                );
+                2
+            }
+        }
         "course" => {
             if rest.is_empty() {
                 eprintln!(
@@ -2197,7 +2364,20 @@ fn run(lang: Lang, args: &[String]) -> i32 {
                 exec_course(rest, lang)
             }
         }
-        "image" => image_guide(rest.first().map(|s| s.as_str()), lang),
+        "image" => {
+            if rest.len() > 1 {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        "用法: guardvet image meta|batch",
+                        "Usage: guardvet image meta|batch",
+                    )
+                );
+                2
+            } else {
+                image_guide(rest.first().map(|s| s.as_str()), lang)
+            }
+        }
         _ => match route(args) {
             Ok(iv) => exec_invocation(&iv, lang),
             Err(()) => {
@@ -2361,6 +2541,8 @@ mod tests {
         );
         assert_eq!(parse_json(&j.dump()).unwrap(), j);
         assert!(parse_json("{oops").is_none());
+        // 溢出成 inf 的数字拒绝，免得 dump 出非法 JSON
+        assert!(parse_json("1e999").is_none());
         assert!(parse_json("").is_none());
         let j = parse_json(r#""\ud83d\ude00""#).unwrap();
         assert_eq!(j, Json::Str("😀".to_string()));

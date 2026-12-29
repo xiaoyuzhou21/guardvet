@@ -117,11 +117,13 @@ JSON above. Verify in Cursor's MCP settings (guardvet connected,
 ## 4. 工具表 / Tool table（14 个）
 
 check 类传 `file` 路径（可再用 `args` 追加参数）；其余传 `args`
-数组原样转发。返回文本末尾有 `[exit N]`；`isError=true` 先读
+数组原样转发。未知/重复参数键直接报错不执行（拼错参数名不会被
+静默忽略）。返回文本末尾有 `[exit N]`；`isError=true` 先读
 文本——真发现和工具未装都会是 error，靠文本区分。
 
 Check tools take a `file` path (plus optional `args`); the rest take
-an `args` array passed through verbatim. Replies end with
+an `args` array passed through verbatim. Unknown or duplicate
+argument keys are rejected without running anything. Replies end with
 `[exit N]`; on `isError=true` read the text — findings and missing
 tools both surface as errors.
 

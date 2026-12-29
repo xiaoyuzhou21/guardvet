@@ -516,3 +516,103 @@ fn mcp_negotiates_protocol_and_rejects_bad_args() {
         "server alive after deep JSON"
     );
 }
+
+/// install 绝不静默冲掉读不了的原配置：非 UTF-8 的 .claude.json
+/// 此前被当成空文件覆盖、还宣称「其余配置原样保留」。
+/// 现在拒绝覆盖、退出 1、原文件逐字节不变、Skill 也不落盘。
+#[test]
+fn install_refuses_unreadable_existing_config() {
+    let home = temp_dir("install-badcfg");
+    let cfg = home.join(".claude.json");
+    let original: &[u8] = b"\xff\xfe{\"theme\":\"dark\"}";
+    std::fs::write(&cfg, original).unwrap();
+    let out = guardvet()
+        .args(["install", "claude", "--yes"])
+        .env("GUARDVET_HOME", &home)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "must refuse: {:?}", out.status);
+    assert_eq!(
+        std::fs::read(&cfg).unwrap(),
+        original,
+        "original config must be byte-identical"
+    );
+    assert!(
+        !home.join(".claude/skills/guardvet/SKILL.md").exists(),
+        "skill must not be written when config is unreadable"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("拒绝覆盖"), "{}", stderr);
+}
+
+/// MCP 未知参数键不静默忽略（拼错 file 不能拿残缺参数跑工具）；
+/// 超大请求行有界排空回 parse error，服务器不撑爆、不退出。
+#[test]
+fn mcp_rejects_unknown_args_and_oversized_line() {
+    let home = temp_dir("mcphome3");
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", "/nonexistent-guardvet-test")
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"check_svg","arguments":{{"flies":"a.svg"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"doctor","arguments":{{"file":"a.svg"}}}}}}"#
+        )
+        .unwrap();
+        // 约 4.5MB 的单行请求（超过 4MiB 上限）
+        let big = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":{{\"pad\":\"{}\"}}}}",
+            "x".repeat(4_500_000)
+        );
+        writeln!(stdin, "{}", big).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":4,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "mcp server crashed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "one reply per request: {}", stdout);
+    assert!(
+        lines[0].contains("\"isError\":true") && lines[0].contains("未知或重复"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("\"isError\":true") && lines[1].contains("未知或重复"),
+        "file on a non-file tool must be rejected: {}",
+        lines[1]
+    );
+    assert!(lines[2].contains("-32700"), "oversized: {}", lines[2]);
+    assert!(
+        lines[3].contains("\"id\":4"),
+        "server alive after oversized line"
+    );
+}
+
+/// doctor/image/mcp 的未知参数是用法错误（退出 2），不静默忽略
+/// （--jsoon 拼错不能悄悄退化成文本 doctor 还报成功路径）。
+#[test]
+fn cli_unknown_args_exit_2() {
+    for args in [
+        &["doctor", "--jsoon"][..],
+        &["doctor", "--json", "extra"][..],
+        &["image", "meta", "extra"][..],
+        &["mcp", "extra"][..],
+    ] {
+        let (code, _, _) = run(args);
+        assert_eq!(code, 2, "{:?} must exit 2", args);
+    }
+}
