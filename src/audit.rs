@@ -1,0 +1,552 @@
+//! guardvet audit — 跨工具统一体检（guardvet 自有编排价值）
+//!
+//! 单个工具只查自己那一类文件；audit 按扩展名把一批文件分发给对应
+//! 工具，汇总成一份统一报告，按策略（strict/standard/report-only）
+//! 给出门禁退出码，并可把每次运行追加进哈希链证据账本
+//! （guardvet-evidence/1）：每条记录含文件与工具输出的 SHA-256、
+//! 上一条记录的哈希，事后改任何一条都会断链，可 --verify-evidence 复核。
+//! 工具缺失/不支持的格式如实标 missing/skipped，绝不算通过。
+
+use crate::{json_escape, locate, read_capped, status_code, Lang, VERSION};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+// ------------------------------------------------------------ SHA-256（自有实现，零依赖）
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bitlen = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bitlen.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (hi, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *hi = hi.wrapping_add(v);
+        }
+    }
+    h.iter().map(|x| format!("{:08x}", x)).collect()
+}
+
+fn sha256_file(path: &Path) -> Option<String> {
+    // 流式读入内存上限 64MiB，超限只哈希前段并在调用方标注 bytes；
+    // 证据用途下超大文件如实返回 None，不冒充全量哈希。
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut data = Vec::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        if data.len() + n > 64 * 1024 * 1024 {
+            return None;
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+    Some(sha256_hex(&data))
+}
+
+// ---------------------------------------------------------------- 策略与分发
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Policy {
+    Strict,
+    Standard,
+    ReportOnly,
+}
+
+impl Policy {
+    fn name(self) -> &'static str {
+        match self {
+            Policy::Strict => "strict",
+            Policy::Standard => "standard",
+            Policy::ReportOnly => "report-only",
+        }
+    }
+}
+
+/// 扩展名 → (工具, 前缀参数)。None = 不支持，如实 skipped。
+fn dispatch(path: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let lower = path.to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    match ext {
+        "zip" | "tar" | "gz" | "tgz" => Some(("unpackvet", &["check"])),
+        "docx" | "xlsx" | "pptx" => Some(("sendvet", &["check"])),
+        "svg" => Some(("svgvet", &["check"])),
+        "csv" => Some(("mojivet", &["check"])),
+        _ => None,
+    }
+}
+
+struct Entry {
+    file: String,
+    tool: Option<&'static str>,
+    status: &'static str, // pass | findings | error | missing | skipped
+    exit: Option<i32>,
+    file_sha256: Option<String>,
+    output_sha256: Option<String>,
+    detail: String,
+}
+
+fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String) {
+    let Some(prog) = locate(bin) else {
+        return (127, String::new());
+    };
+    let mut argv: Vec<String> = prefix.iter().map(|s| s.to_string()).collect();
+    argv.push(file.to_string());
+    argv.push("--json".to_string());
+    crate::append_lang(&mut argv, lang);
+    let mut child = match Command::new(&prog)
+        .args(&argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return (3, e.to_string()),
+    };
+    let out_t = child
+        .stdout
+        .take()
+        .map(|s| std::thread::spawn(move || read_capped(s, 200_000)));
+    let err_t = child
+        .stderr
+        .take()
+        .map(|s| std::thread::spawn(move || read_capped(s, 200_000)));
+    let code = match child.wait() {
+        Ok(s) => status_code(&s),
+        Err(_) => 3,
+    };
+    let (out, _) = out_t.and_then(|t| t.join().ok()).unwrap_or_default();
+    let (err, _) = err_t.and_then(|t| t.join().ok()).unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&out).into_owned();
+    if !err.is_empty() {
+        text.push_str(&String::from_utf8_lossy(&err));
+    }
+    (code, text)
+}
+
+fn verdict(entries: &[Entry], policy: Policy) -> (bool, i32) {
+    let bad = entries
+        .iter()
+        .any(|e| matches!(e.status, "findings" | "error"));
+    let incomplete = entries
+        .iter()
+        .any(|e| matches!(e.status, "missing" | "skipped"));
+    match policy {
+        Policy::ReportOnly => (!bad && !incomplete, 0),
+        Policy::Standard => (!bad && !incomplete, if bad || incomplete { 1 } else { 0 }),
+        // strict 与 standard 当前同门禁；strict 额外要求证据账本（见 run）。
+        Policy::Strict => (!bad && !incomplete, if bad || incomplete { 1 } else { 0 }),
+    }
+}
+
+// ---------------------------------------------------------------- 证据账本
+
+fn evidence_line(prev: &str, body: &str) -> (String, String) {
+    let hash = sha256_hex(format!("{}\n{}", prev, body).as_bytes());
+    (
+        format!(
+            "{{\"format\":\"guardvet-evidence/1\",\"prev\":\"{}\",\"hash\":\"{}\",\"record\":{}}}",
+            prev, hash, body
+        ),
+        hash,
+    )
+}
+
+fn last_hash(path: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return "0".repeat(64);
+    };
+    for line in text.lines().rev() {
+        if let Some(pos) = line.find("\"hash\":\"") {
+            let rest = &line[pos + 8..];
+            if rest.len() >= 64 {
+                return rest[..64].to_string();
+            }
+        }
+    }
+    "0".repeat(64)
+}
+
+pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (
+            lang.t("证据账本读不了", "cannot read evidence ledger")
+                .to_string(),
+            2,
+        );
+    };
+    let mut prev = "0".repeat(64);
+    let mut n = 0usize;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        n += 1;
+        let get = |key: &str| -> Option<String> {
+            let pat = format!("\"{}\":\"", key);
+            let pos = line.find(&pat)? + pat.len();
+            let rest = &line[pos..];
+            Some(rest[..rest.find('"')?].to_string())
+        };
+        let (Some(p), Some(h)) = (get("prev"), get("hash")) else {
+            return (
+                format!("{} #{}", lang.t("账本格式坏", "bad ledger line"), n),
+                1,
+            );
+        };
+        let Some(rpos) = line.find("\"record\":") else {
+            return (
+                format!("{} #{}", lang.t("账本格式坏", "bad ledger line"), n),
+                1,
+            );
+        };
+        let body = line[rpos + 9..].strip_suffix('}').unwrap_or("");
+        if p != prev || sha256_hex(format!("{}\n{}", p, body).as_bytes()) != h {
+            return (
+                format!(
+                    "{} #{}",
+                    lang.t(
+                        "证据链断裂（记录被改过）",
+                        "evidence chain broken (record altered)"
+                    ),
+                    n
+                ),
+                1,
+            );
+        }
+        prev = h;
+    }
+    (
+        format!(
+            "{}: {} {}",
+            lang.t("证据链完整", "evidence chain intact"),
+            n,
+            lang.t("条", "records")
+        ),
+        0,
+    )
+}
+
+// ---------------------------------------------------------------- 入口
+
+pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
+    let mut policy = Policy::Standard;
+    let mut json = false;
+    let mut evidence: Option<String> = None;
+    let mut files: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--policy" => {
+                i += 1;
+                policy = match args.get(i).map(|s| s.as_str()) {
+                    Some("strict") => Policy::Strict,
+                    Some("standard") => Policy::Standard,
+                    Some("report-only") => Policy::ReportOnly,
+                    _ => return (usage(lang), 2),
+                };
+            }
+            "--evidence" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => evidence = Some(p.clone()),
+                    None => return (usage(lang), 2),
+                }
+            }
+            "--verify-evidence" => {
+                i += 1;
+                return match args.get(i) {
+                    Some(p) => verify_evidence(p, lang),
+                    None => (usage(lang), 2),
+                };
+            }
+            "--" => {
+                files.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            a if a.starts_with('-') => return (usage(lang), 2),
+            a => files.push(a.to_string()),
+        }
+        i += 1;
+    }
+    if files.is_empty() {
+        return (usage(lang), 2);
+    }
+    if policy == Policy::Strict && evidence.is_none() {
+        return (
+            lang.t(
+                "strict 策略必须带 --evidence <账本文件>（无证据不算严格门禁）",
+                "strict policy requires --evidence <ledger> (no evidence, no strict gate)",
+            )
+            .to_string(),
+            2,
+        );
+    }
+    let mut entries = Vec::new();
+    for file in &files {
+        let file_sha256 = sha256_file(Path::new(file));
+        match dispatch(file) {
+            None => entries.push(Entry {
+                file: file.clone(),
+                tool: None,
+                status: "skipped",
+                exit: None,
+                file_sha256,
+                output_sha256: None,
+                detail: lang
+                    .t(
+                        "不支持的扩展名，未检查",
+                        "unsupported extension, not checked",
+                    )
+                    .to_string(),
+            }),
+            Some((bin, prefix)) => {
+                if locate(bin).is_none() {
+                    entries.push(Entry {
+                        file: file.clone(),
+                        tool: Some(bin),
+                        status: "missing",
+                        exit: Some(127),
+                        file_sha256,
+                        output_sha256: None,
+                        detail: format!("{} {}", lang.t("工具未安装", "tool not installed"), bin),
+                    });
+                } else {
+                    let (code, out) = run_tool(bin, prefix, file, lang);
+                    let status = match code {
+                        0 => "pass",
+                        1 => "findings",
+                        _ => "error",
+                    };
+                    entries.push(Entry {
+                        file: file.clone(),
+                        tool: Some(bin),
+                        status,
+                        exit: Some(code),
+                        file_sha256,
+                        output_sha256: Some(sha256_hex(out.as_bytes())),
+                        detail: out.chars().take(400).collect(),
+                    });
+                }
+            }
+        }
+    }
+    let (pass, code) = verdict(&entries, policy);
+    // 统一报告体（JSON 形态同时作为证据记录体，保证账本里就是报告本身）
+    let mut body = format!(
+        "{{\"tool\":\"guardvet\",\"version\":\"{}\",\"command\":\"audit\",\"policy\":\"{}\",\"pass\":{},\"entries\":[",
+        VERSION,
+        policy.name(),
+        pass
+    );
+    for (idx, e) in entries.iter().enumerate() {
+        if idx > 0 {
+            body.push(',');
+        }
+        body.push_str(&format!(
+            "{{\"file\":\"{}\",\"tool\":{},\"status\":\"{}\",\"exit\":{},\"file_sha256\":{},\"output_sha256\":{}}}",
+            json_escape(&e.file),
+            e.tool
+                .map(|t| format!("\"{}\"", t))
+                .unwrap_or_else(|| "null".into()),
+            e.status,
+            e.exit.map(|c| c.to_string()).unwrap_or_else(|| "null".into()),
+            e.file_sha256
+                .as_ref()
+                .map(|h| format!("\"{}\"", h))
+                .unwrap_or_else(|| "null".into()),
+            e.output_sha256
+                .as_ref()
+                .map(|h| format!("\"{}\"", h))
+                .unwrap_or_else(|| "null".into()),
+        ));
+    }
+    body.push_str("]}");
+    if let Some(path) = &evidence {
+        let prev = last_hash(Path::new(path));
+        let (line, _) = evidence_line(&prev, &body);
+        let appended = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut f| writeln!(f, "{}", line));
+        if appended.is_err() {
+            return (
+                lang.t(
+                    "证据账本写不进去，门禁不通过",
+                    "cannot append evidence ledger; gate fails",
+                )
+                .to_string(),
+                3,
+            );
+        }
+    }
+    if json {
+        return (body, code);
+    }
+    let mut s = format!(
+        "guardvet audit · {} · {}\n",
+        policy.name(),
+        if pass {
+            lang.t("全部通过", "all pass")
+        } else {
+            lang.t("未全部通过（见下）", "not all pass (see below)")
+        }
+    );
+    for e in &entries {
+        s.push_str(&format!(
+            "  [{:<8}] {} {}\n",
+            e.status,
+            e.file,
+            e.tool.unwrap_or("-")
+        ));
+        if e.status != "pass" && !e.detail.trim().is_empty() {
+            s.push_str(&format!(
+                "      {}\n",
+                e.detail.trim().lines().next().unwrap_or("")
+            ));
+        }
+    }
+    if let Some(p) = &evidence {
+        s.push_str(&format!(
+            "{}: {}\n",
+            lang.t("证据已追加", "evidence appended"),
+            p
+        ));
+    }
+    (s.trim_end().to_string(), code)
+}
+
+fn usage(lang: Lang) -> String {
+    lang.t(
+        "用法: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <账本>] <文件...>\n      guardvet audit --verify-evidence <账本>\n按扩展名分发: zip/tar/gz/tgz→unpackvet, docx/xlsx/pptx→sendvet, svg→svgvet, csv→mojivet；其余如实 skipped。strict 必须带 --evidence。",
+        "Usage: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <ledger>] <files...>\n       guardvet audit --verify-evidence <ledger>\nDispatch by extension: zip/tar/gz/tgz->unpackvet, docx/xlsx/pptx->sendvet, svg->svgvet, csv->mojivet; others are honestly skipped. strict requires --evidence.",
+    )
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn dispatch_and_skipped() {
+        assert_eq!(dispatch("a.ZIP").unwrap().0, "unpackvet");
+        assert_eq!(dispatch("a.xlsx").unwrap().0, "sendvet");
+        assert!(dispatch("a.rar").is_none());
+        let (out, code) = execute(&["x.rar".to_string()], Lang::Zh);
+        assert_eq!(code, 1); // skipped 不算通过
+        assert!(out.contains("skipped"));
+        let (_, code) = execute(
+            &["--policy".into(), "report-only".into(), "x.rar".into()],
+            Lang::Zh,
+        );
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn evidence_chain_detects_tamper() {
+        let dir = std::env::temp_dir().join(format!("gv-audit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("e.jsonl");
+        let _ = std::fs::remove_file(&ledger);
+        for _ in 0..2 {
+            let (_, _) = execute(
+                &[
+                    "--policy".into(),
+                    "report-only".into(),
+                    "--evidence".into(),
+                    ledger.display().to_string(),
+                    "x.rar".into(),
+                ],
+                Lang::Zh,
+            );
+        }
+        let (_, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
+        assert_eq!(code, 0);
+        let text = std::fs::read_to_string(&ledger).unwrap();
+        std::fs::write(&ledger, text.replacen("skipped", "pass", 1)).unwrap();
+        let (_, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
+        assert_eq!(code, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strict_requires_evidence() {
+        let (_, code) = execute(
+            &["--policy".into(), "strict".into(), "x.zip".into()],
+            Lang::Zh,
+        );
+        assert_eq!(code, 2);
+    }
+}

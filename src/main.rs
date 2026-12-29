@@ -11,6 +11,8 @@
 
 #![forbid(unsafe_code)]
 
+mod audit;
+
 use std::env;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 // ---------------------------------------------------------------- 语言 lang
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Lang {
+pub(crate) enum Lang {
     Zh,
     En,
 }
@@ -252,7 +254,7 @@ fn install_hint(t: &Tool, lang: Lang) -> String {
 // ---------------------------------------------------------- 查找二进制 locate
 
 /// 在 PATH 以及常见安装目录（~/.local/bin、~/.cargo/bin）里找二进制。
-fn locate(bin: &str) -> Option<PathBuf> {
+pub(crate) fn locate(bin: &str) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(path) = env::var_os("PATH") {
         dirs.extend(env::split_paths(&path));
@@ -384,7 +386,7 @@ fn route(args: &[String]) -> Result<Invocation, ()> {
 
 /// 给转发参数补 --lang（工具已收到用户自带的 --lang 时不重复补：
 /// ingestvet/routeposter 等对重复 --lang 直接报错，MCP args 里可能自带）。
-fn append_lang(argv: &mut Vec<String>, lang: Lang) {
+pub(crate) fn append_lang(argv: &mut Vec<String>, lang: Lang) {
     // `--` 之后是位置参数：那里的 --lang 不算已带，补的 --lang 也
     // 必须插到 `--` 之前，否则会被底层工具当成文件名。
     let sep = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
@@ -399,7 +401,7 @@ fn append_lang(argv: &mut Vec<String>, lang: Lang) {
 
 /// 子进程退出码透传：正常退出用其码；被信号杀死（Unix）按 shell
 /// 惯例报 128+信号号，不笼统报 1，免得调用方分不清失败原因。
-fn status_code(status: &std::process::ExitStatus) -> i32 {
+pub(crate) fn status_code(status: &std::process::ExitStatus) -> i32 {
     if let Some(code) = status.code() {
         return code;
     }
@@ -818,7 +820,7 @@ fn json_opt_str(v: Option<&str>) -> String {
     }
 }
 
-fn json_escape(s: &str) -> String {
+pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     for c in s.chars() {
         match c {
@@ -1126,6 +1128,9 @@ const MCP_TOOLS: &[McpTool] = &[
     McpTool { name: "make_poster", prefix: &["make", "poster"], file_arg: false,
         desc_zh: "GPX 生成竖屏动画 SVG 海报（routeposter）。args 数组，如 [\"track.gpx\",\"--json\"] / [\"themes\"]。",
         desc_en: "GPX to vertical animated SVG poster (routeposter). args array, e.g. [\"track.gpx\"]." },
+    McpTool { name: "audit_files", prefix: &["audit"], file_arg: false,
+        desc_zh: "跨工具统一体检（guardvet 自有编排）：按扩展名分发一批文件、统一报告、策略门禁、哈希链证据账本。args 数组，如 [\"--json\",\"a.zip\",\"b.svg\"] / [\"--verify-evidence\",\"e.jsonl\"]。",
+        desc_en: "Unified cross-tool audit (guardvet-native): dispatch files by extension, one report, policy gate, hash-chain evidence. args array." },
     McpTool { name: "doctor", prefix: &["doctor"], file_arg: false,
         desc_zh: "查全部 vet 工具的安装状态与版本，缺失的给出安装命令。无参数。",
         desc_en: "Report installation status of every vet tool, with install commands for missing ones. No args." },
@@ -1227,6 +1232,10 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
     }
     // doctor / image / course 不走 route（内部或特殊处理），捕获其文本输出。
     match name {
+        "audit_files" => {
+            let (out, code) = audit::execute(&extra, lang);
+            return (out, code != 0);
+        }
         "doctor" => {
             let rows = doctor_rows(lang);
             let missing = rows.iter().filter(|r| !r.found).count();
@@ -2265,6 +2274,7 @@ guardvet 是聚合层：子命令转发给已安装的独立工具并透传退�
   guardvet check csv     <文件> [参数...]   中文 CSV 乱码/长数字/公式注入（mojivet）\n\
   guardvet check csv     <文件> --fix --out <新文件>   修复写新文件（mojivet fix）\n\
   guardvet audit allow   [路径] [参数...]   审计 agent 放行白名单（allowvet scan）\n\
+  guardvet audit [--policy strict|standard|report-only] [--evidence <账本>] <文件...>  跨工具统一体检+策略门禁+哈希链证据（guardvet 自有）\n\
   guardvet ingest  pack|verify|check|...    喂 agent 前打包+回执（ingestvet）\n\
   guardvet receipt seal|verify|run|...      确定性回执账本+污点授权（receiptvet）\n\
   guardvet probe   run|batch|doctor ...     有界并行跑命令（probevet）\n\
@@ -2302,6 +2312,7 @@ USAGE:\n\
   guardvet check csv     <file> [args...]   Chinese CSV mojibake/long-number/formula (mojivet)\n\
   guardvet check csv     <file> --fix --out <new>   write a fixed CSV (mojivet fix)\n\
   guardvet audit allow   [path] [args...]   audit agent allowlists (allowvet scan)\n\
+  guardvet audit [--policy strict|standard|report-only] [--evidence <ledger>] <files...>  unified cross-tool audit + policy gate + hash-chain evidence (guardvet-native)\n\
   guardvet ingest  pack|verify|check|...    pack + receipt before feeding an agent (ingestvet)\n\
   guardvet receipt seal|verify|run|...      deterministic receipt ledger + taint (receiptvet)\n\
   guardvet probe   run|batch|doctor ...     bounded parallel command runner (probevet)\n\
@@ -2372,6 +2383,11 @@ fn run(lang: Lang, args: &[String]) -> i32 {
                 2
             }
         },
+        "audit" if rest.first().map(|s| s.as_str()) != Some("allow") => {
+            let (out, code) = audit::execute(rest, lang);
+            println!("{}", out);
+            code
+        }
         "install" => install_cmd(lang, rest, false),
         "uninstall" => install_cmd(lang, rest, true),
         "mcp" => {

@@ -5,7 +5,7 @@ license: MIT
 compatibility: "需要 guardvet 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，guardvet 本身不内嵌检查逻辑。Requires the guardvet binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.4.6"
+  version: "0.5.0"
   homepage: "https://github.com/xiaoyuzhou21/guardvet"
 ---
 
@@ -77,14 +77,14 @@ guardvet doctor --json   # 机器读清单（manifest/1）
 | GPX 生成竖屏海报 | `guardvet make poster <文件.gpx>` | routeposter | 1080×1920 动画 SVG，产物路径在输出里 |
 | 照片元数据/批量图片处理 | `guardvet image meta\|batch` | metamop / dragpic-studio（网页工具） | 无 CLI，只给获取地址；本地处理不上传，不要假装在终端跑过 |
 | 查全部工具装没装 | `guardvet doctor [--json]` | — | 0 全就绪 · 1 有缺失（附安装命令） |
-| 给 agent 一个 MCP 服务器 | `guardvet mcp` | — | stdio，14 个工具聚合，见下节与 `docs/mcp.md` |
+| 给 agent 一个 MCP 服务器 | `guardvet mcp` | — | stdio，15 个工具聚合，见下节与 `docs/mcp.md` |
 
 语言：默认中文，`--lang en` 切英文（任意位置；全部 CLI 工具
 都会收到转发，coursevet Skill 除外）。
 
 ## MCP 用法（与 CLI 同一套工具）
 
-只需配一个服务器：`guardvet mcp`（stdio）。14 个工具名与子命令对应：
+只需配一个服务器：`guardvet mcp`（stdio）。15 个工具名与子命令对应：
 
 `check_archive`、`check_office`、`check_svg`、`check_csv`、
 `audit_allow`、`ingest`、`receipt`、`probe`、`ctx`、`course`、
@@ -147,7 +147,7 @@ guardvet doctor --json   # 机器读清单（manifest/1）
 ## English summary
 
 guardvet is the recommended single entry point for the vet tool family:
-one Skill, one CLI, one MCP server (`guardvet mcp`, 14 tools) routing to
+one Skill, one CLI, one MCP server (`guardvet mcp`, 15 tools) routing to
 the independently installed tools — unpackvet, sendvet, svgvet,
 mojivet, allowvet, ingestvet, receiptvet, probevet, ctxscrub,
 coursevet, dioramafit, routeposter, plus the metamop / dragpic-studio

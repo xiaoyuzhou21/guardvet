@@ -647,3 +647,61 @@ fn cli_unknown_args_exit_2() {
         assert_eq!(code, 2, "{:?} must exit 2", args);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn audit_unified_report_policy_and_evidence() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("auditbin");
+    let fake = dir.join("svgvet");
+    std::fs::write(&fake, "#!/bin/sh\necho '{\"ok\":true}'\nexit 0\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("audithome");
+    let svg = dir.join("a.svg");
+    std::fs::write(&svg, "<svg/>").unwrap();
+    let ledger = dir.join("e.jsonl");
+    let out = guardvet()
+        .args(["audit", "--policy", "strict", "--evidence"])
+        .arg(&ledger)
+        .arg("--json")
+        .arg(&svg)
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"pass\":true") && stdout.contains("file_sha256"),
+        "{}",
+        stdout
+    );
+    // 证据链可复核；篡改后断链
+    let out = guardvet()
+        .args(["audit", "--verify-evidence"])
+        .arg(&ledger)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = std::fs::read_to_string(&ledger).unwrap();
+    std::fs::write(&ledger, text.replace("\"pass\":true", "\"pass\":false")).unwrap();
+    let out = guardvet()
+        .args(["audit", "--verify-evidence"])
+        .arg(&ledger)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    // skipped 不算通过
+    let out = guardvet()
+        .args(["audit", "x.rar"])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}

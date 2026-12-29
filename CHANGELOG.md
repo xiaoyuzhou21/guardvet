@@ -1,3 +1,8 @@
+## v0.5.0 — 2026-12-29
+
+- 新增 guardvet 自有编排 `guardvet audit`：按扩展名把一批文件分发给对应工具（zip/tar/gz/tgz→unpackvet、docx/xlsx/pptx→sendvet、svg→svgvet、csv→mojivet），汇总统一报告（人读/`--json`），策略门禁 `--policy strict|standard|report-only`；工具缺失标 missing、不支持格式标 skipped，都不算通过。`--evidence <账本>` 把每次运行追加进哈希链证据账本 guardvet-evidence/1（文件与工具输出 SHA-256 + 上条哈希），`--verify-evidence` 复核、改任何一条即断链；strict 必须带证据。MCP 新增第 15 个工具 `audit_files`。
+- New guardvet-native `guardvet audit`: dispatch a batch of files by extension to the matching tools, one unified report (human/`--json`), policy gate `--policy strict|standard|report-only`; missing tools and unsupported formats are marked missing/skipped and never pass. `--evidence <ledger>` appends each run to a hash-chain evidence ledger (guardvet-evidence/1) verifiable with `--verify-evidence`; strict requires evidence. MCP gains a 15th tool, `audit_files`.
+
 ## v0.4.6 — 2026-12-29
 
 - doctor 探版本首行即报：读线程见到版本首行立刻回传、其余输出继续排空丢弃，主线程拿到首行即结束探查。此前要等子进程退出后再等读线程排空完（500ms 宽限），慢机上调度不及时会把已探到的版本误报成未知（CI 时序 flake）；打印版本后挂住的工具也不再拖满 2 秒超时。真挂死（无输出）仍 2 秒超时报未知。
