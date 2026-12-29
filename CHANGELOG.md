@@ -1,3 +1,8 @@
+## v0.4.6 — 2026-12-29
+
+- doctor 探版本首行即报：读线程见到版本首行立刻回传、其余输出继续排空丢弃，主线程拿到首行即结束探查。此前要等子进程退出后再等读线程排空完（500ms 宽限），慢机上调度不及时会把已探到的版本误报成未知（CI 时序 flake）；打印版本后挂住的工具也不再拖满 2 秒超时。真挂死（无输出）仍 2 秒超时报未知。
+- Doctor's version probe now reports as soon as the first line arrives (the reader keeps draining the rest), instead of waiting for the child to exit plus a 500ms drain grace that slow machines could miss and report a probed version as unknown. A tool that hangs after printing its version no longer stalls doctor; a truly hung tool still times out at 2s with version unknown.
+
 ## v0.4.5 — 2026-12-29
 
 - install/uninstall 不再静默冲掉读不了的原配置：MCP 配置文件存在但读不了（非 UTF-8/无权限）时拒绝覆盖、退出 1 且不动任何文件。此前读取失败被当成空文件，原配置被冲掉还宣称「其余配置原样保留」；卸载也在动 Skill 前先算好 MCP 结果，不删一半再报失败。

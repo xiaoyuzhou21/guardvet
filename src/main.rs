@@ -588,6 +588,10 @@ fn read_capped<R: Read>(mut r: R, cap: usize) -> (Vec<u8>, bool) {
 /// doctor（和 MCP doctor）不能跟着无限挂。超时就杀掉、版本报未知，
 /// 工具仍算 found（装了但探不出版本），不假装没装也不假装正常。
 /// stdout 由线程有界排空：版本输出再长也不会堵满管道被误判挂死。
+/// 首行一到就报：读线程见到换行立刻把首行发回、其余继续排空丢弃，
+/// 主线程拿到首行即杀掉子进程返回。此前要等子进程退出再等读线程
+/// 排空完（500ms 宽限），慢机上读线程调度不及时就把已探到的版本
+/// 误报成未知（CI 时序 flake）；孙进程占着管道时也会白等。
 fn probe_version(path: &Path) -> Option<String> {
     let mut child = Command::new(path)
         .arg("--version")
@@ -596,38 +600,72 @@ fn probe_version(path: &Path) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
-        let _ = tx.send(read_capped(stdout, 8192).0);
+        let mut kept: Vec<u8> = Vec::new();
+        let mut sent = false;
+        let mut buf = [0u8; 8192];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if sent {
+                        continue; // 已报首行，其余只排空防堵管道
+                    }
+                    let room = 8192usize.saturating_sub(kept.len());
+                    kept.extend_from_slice(&buf[..room.min(n)]);
+                    if let Some(pos) = kept.iter().position(|&b| b == b'\n') {
+                        kept.truncate(pos);
+                        let _ = tx.send(std::mem::take(&mut kept));
+                        sent = true;
+                    } else if kept.len() >= 8192 {
+                        let _ = tx.send(std::mem::take(&mut kept));
+                        sent = true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if !sent {
+            let _ = tx.send(kept);
+        }
     });
+    let parse = |bytes: &[u8]| -> Option<String> {
+        let text = String::from_utf8_lossy(bytes);
+        let line = text.lines().next()?.trim().to_string();
+        if line.is_empty() {
+            None
+        } else {
+            Some(line)
+        }
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
+        if let Ok(bytes) = rx.try_recv() {
+            // 首行已到：版本探到了，子进程再挂/再喷都不必等。
+            let _ = child.kill();
+            let _ = child.wait();
+            return parse(&bytes);
+        }
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return None;
+                    // 杀掉后首行可能刚送达，别把已探到的版本丢掉。
+                    return rx.try_recv().ok().and_then(|b| parse(&b));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(_) => return None,
         }
     }
-    // 子进程已退出，管道里剩余输出很快排空；给短暂宽限，
-    // 免得孙进程占着管道把 doctor 拖住（版本探不到就报未知）。
-    let bytes = rx
-        .recv_timeout(std::time::Duration::from_millis(500))
-        .ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let line = text.lines().next()?.trim().to_string();
-    if line.is_empty() {
-        None
-    } else {
-        Some(line)
-    }
+    // 子进程已退出但首行未达（无换行输出/读线程慢）：给足宽限，
+    // 慢机上 500ms 不够读线程跑完一轮排空。
+    let bytes = rx.recv_timeout(std::time::Duration::from_secs(2)).ok()?;
+    parse(&bytes)
 }
 
 fn doctor_rows(lang: Lang) -> Vec<DoctorRow> {

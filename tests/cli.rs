@@ -403,6 +403,37 @@ fn doctor_probes_version_past_pipe_capacity() {
     );
 }
 
+/// doctor 探版本首行即报：工具打印版本行后挂住（或孙进程占着管道），
+/// 不能等满超时把已探到的版本误报成 null，也不能被拖住。
+#[cfg(unix)]
+#[test]
+fn doctor_reports_version_line_before_tool_hangs() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-verhang");
+    let fake = dir.join("svgvet");
+    std::fs::write(&fake, "#!/bin/sh\necho 'svgvet 9.9.9'\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-verhang");
+    let start = std::time::Instant::now();
+    let out = guardvet()
+        .args(["doctor", "--json"])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "doctor waited on hung-after-version tool: {:?}",
+        start.elapsed()
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"version\":\"svgvet 9.9.9\""),
+        "version line lost: {}",
+        stdout
+    );
+}
+
 /// MCP 捕获必须有界排空：工具往 stdout+stderr 各喷几 MB 时，
 /// 服务器不能无界收集撑爆内存，也不能因管道堵死挂住；
 /// 截断要明示、退出码要透传、后续请求照答。
