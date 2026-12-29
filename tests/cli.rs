@@ -368,6 +368,98 @@ fn mcp_truncates_long_chinese_output_without_panic() {
     );
 }
 
+/// doctor 探版本必须排空管道：工具 --version 输出超过管道容量
+/// （约 64KB）时不能堵死被误判挂死，版本首行要如实报出。
+#[cfg(unix)]
+#[test]
+fn doctor_probes_version_past_pipe_capacity() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-loudver");
+    let fake = dir.join("svgvet");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho 'svgvet 9.9.9'\ni=0; while [ $i -lt 5000 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; i=$((i+1)); done; echo\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-loudver");
+    let start = std::time::Instant::now();
+    let out = guardvet()
+        .args(["doctor", "--json"])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "doctor stalled on loud --version: {:?}",
+        start.elapsed()
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"version\":\"svgvet 9.9.9\""),
+        "version line lost: {}",
+        stdout
+    );
+}
+
+/// MCP 捕获必须有界排空：工具往 stdout+stderr 各喷几 MB 时，
+/// 服务器不能无界收集撑爆内存，也不能因管道堵死挂住；
+/// 截断要明示、退出码要透传、后续请求照答。
+#[cfg(unix)]
+#[test]
+fn mcp_capture_is_bounded_and_drains_both_streams() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-spew");
+    let fake = dir.join("svgvet");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ni=0; while [ $i -lt 60000 ]; do printf 'oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo'; printf 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' >&2; i=$((i+1)); done; exit 5\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-spew");
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"check_svg","arguments":{{"file":"a.svg"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "mcp server crashed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout.lines().next().unwrap_or("");
+    assert!(first.contains("输出过长"), "truncation note missing");
+    assert!(first.contains("[exit 5]"), "exit code not passed through");
+    assert!(
+        first.contains("\"isError\":true"),
+        "{}",
+        &first[..200.min(first.len())]
+    );
+    // 保留量有界：单条回复远小于工具实际喷出的约 7.7MB
+    assert!(
+        first.len() < 500_000,
+        "reply not bounded: {} bytes",
+        first.len()
+    );
+    assert!(
+        stdout.contains("\"id\":2"),
+        "server did not answer ping after spew"
+    );
+}
+
 /// MCP 健壮性：未知协议版本不原样回显（协商回支持版）；参数类型
 /// 错误明确报错且不执行工具；深嵌套 JSON 不崩服务器、后续请求照答。
 #[test]

@@ -12,7 +12,7 @@
 #![forbid(unsafe_code)]
 
 use std::env;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -559,9 +559,35 @@ struct DoctorRow {
     hint: Option<String>,
 }
 
+/// 有界读一个流：最多保留 cap 字节，其余继续排空丢弃并标记截断。
+/// 只读不排空的话，子进程写满管道（约 64KB）就会堵死；无界收集的话，
+/// 工具喷几百 MB 输出能把 guardvet（尤其 MCP 服务器）内存撑爆。
+fn read_capped<R: Read>(mut r: R, cap: usize) -> (Vec<u8>, bool) {
+    let mut kept: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if kept.len() < cap {
+                    let take = (cap - kept.len()).min(n);
+                    kept.extend_from_slice(&buf[..take]);
+                    truncated |= take < n;
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (kept, truncated)
+}
+
 /// 探版本带 2 秒超时：PATH 上若有个挂死/等输入的同名坏二进制，
 /// doctor（和 MCP doctor）不能跟着无限挂。超时就杀掉、版本报未知，
 /// 工具仍算 found（装了但探不出版本），不假装没装也不假装正常。
+/// stdout 由线程有界排空：版本输出再长也不会堵满管道被误判挂死。
 fn probe_version(path: &Path) -> Option<String> {
     let mut child = Command::new(path)
         .arg("--version")
@@ -570,6 +596,11 @@ fn probe_version(path: &Path) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_capped(stdout, 8192).0);
+    });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         match child.try_wait() {
@@ -585,8 +616,12 @@ fn probe_version(path: &Path) -> Option<String> {
             Err(_) => return None,
         }
     }
-    let out = child.wait_with_output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
+    // 子进程已退出，管道里剩余输出很快排空；给短暂宽限，
+    // 免得孙进程占着管道把 doctor 拖住（版本探不到就报未知）。
+    let bytes = rx
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     let line = text.lines().next()?.trim().to_string();
     if line.is_empty() {
         None
@@ -1220,33 +1255,61 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
     run_capture(&path, &argv, lang)
 }
 
+/// MCP 捕获上限（字节）：stdout/stderr 各保留这么多，其余排空丢弃。
+/// 此前用 Command::output() 无界收集、收集完才截断——工具喷大输出
+/// 时截断来不及，内存先被撑爆，MCP 服务器跟着崩。
+const MCP_CAPTURE_CAP: usize = 200_000;
+
 fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
-    match Command::new(prog).args(argv).stdin(Stdio::null()).output() {
-        Ok(out) => {
-            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let err = String::from_utf8_lossy(&out.stderr);
-            if !err.trim().is_empty() {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                text.push_str(&err);
-            }
-            let code = status_code(&out.status);
-            if text.len() > 200_000 {
-                // 按字符边界截断：直接 truncate(200_000) 若切点落在
-                // 中文等多字节字符中间会 panic，MCP 服务器当场崩。
-                let mut cut = 200_000;
-                while !text.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                text.truncate(cut);
-                text.push_str(lang.t("\n…（输出过长，已截断）", "\n...(output truncated)"));
-            }
-            text.push_str(&format!("\n[exit {}]", code));
-            (text, code != 0)
+    let mut child = match Command::new(prog)
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return (format!("{}: {}", prog.display(), e), true),
+    };
+    // 两条流各起线程有界排空：只读一条的话，另一条写满管道会把
+    // 子进程堵死；两条都无界收集则内存无上限。
+    let out_thread = child
+        .stdout
+        .take()
+        .map(|s| std::thread::spawn(move || read_capped(s, MCP_CAPTURE_CAP)));
+    let err_thread = child
+        .stderr
+        .take()
+        .map(|s| std::thread::spawn(move || read_capped(s, MCP_CAPTURE_CAP)));
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(e) => return (format!("{}: {}", prog.display(), e), true),
+    };
+    let (out_bytes, out_truncated) = out_thread.and_then(|t| t.join().ok()).unwrap_or_default();
+    let (err_bytes, err_truncated) = err_thread.and_then(|t| t.join().ok()).unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&out_bytes).into_owned();
+    let err = String::from_utf8_lossy(&err_bytes);
+    if !err.trim().is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
         }
-        Err(e) => (format!("{}: {}", prog.display(), e), true),
+        text.push_str(&err);
     }
+    let code = status_code(&status);
+    if out_truncated || err_truncated || text.len() > MCP_CAPTURE_CAP {
+        // 按字符边界截断：直接 truncate(200_000) 若切点落在
+        // 中文等多字节字符中间会 panic，MCP 服务器当场崩。
+        if text.len() > MCP_CAPTURE_CAP {
+            let mut cut = MCP_CAPTURE_CAP;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+        }
+        text.push_str(lang.t("\n…（输出过长，已截断）", "\n...(output truncated)"));
+    }
+    text.push_str(&format!("\n[exit {}]", code));
+    (text, code != 0)
 }
 
 fn rpc_result(id: &Json, result_json: &str) -> String {
@@ -2253,6 +2316,21 @@ mod tests {
         assert!(route(&v(&["make"])).is_err());
         assert!(route(&v(&["pipefit"])).is_err()); // pipefit 不并入
         assert!(route(&v(&[])).is_err());
+    }
+
+    #[test]
+    fn read_capped_keeps_cap_and_drains_rest() {
+        let data = vec![b'x'; 100_000];
+        let (kept, truncated) = read_capped(&data[..], 1_000);
+        assert_eq!(kept.len(), 1_000);
+        assert!(truncated);
+        let (kept, truncated) = read_capped(&b"short"[..], 1_000);
+        assert_eq!(kept, b"short");
+        assert!(!truncated);
+        // 恰好等于上限不算截断
+        let (kept, truncated) = read_capped(&data[..1_000], 1_000);
+        assert_eq!(kept.len(), 1_000);
+        assert!(!truncated);
     }
 
     #[test]

@@ -1,3 +1,9 @@
+## v0.4.4 — 2026-12-29
+
+- MCP 输出有界捕获：工具 stdout/stderr 各保留最多 200KB、其余排空丢弃并明示截断，退出码照常透传。此前无界收集完才截断，工具喷大输出时内存先被撑爆、MCP 服务器跟着崩；只读一条流还会让另一条写满管道堵死子进程。
+- doctor 探版本排空管道：`--version` 输出超过管道容量（约 64KB）的工具不再堵死被误判挂死，版本首行如实报出；真挂死的仍 2 秒超时杀掉报未知。
+- Bounded MCP capture: stdout/stderr each keep at most 200KB with the rest drained and truncation noted, exit codes still passed through (previously output was collected unbounded before truncating). Doctor's version probe now drains the pipe, so a tool with a very long `--version` output is no longer mistaken for hung.
+
 ## v0.4.3 — 2026-12-29
 
 - MCP 协议版本协商：`initialize` 只回真支持的版本（2025-11-25/2025-06-18/2025-03-26/2024-11-05，与 sendvet 同表），客户端报未知/未来版本时回最新支持版，不再原样回显假装支持。
