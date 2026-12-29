@@ -1,13 +1,13 @@
 # guardvet MCP — 一键接入 / One-server setup
 
 守验 guardvet 的主 MCP 服务器：`guardvet mcp`（stdio）把全部子命令聚合
-为 **14 个工具**，不用再逐个给每个 vet 工具配 MCP。中文默认，
+为 **15 个工具**，不用再逐个给每个 vet 工具配 MCP。中文默认，
 配置里加 `--lang en` 切英文。guardvet 是聚合层，不内嵌检查逻辑：
 工具调用转发给已安装的独立工具；底层工具没装时返回错误并附
 安装命令，绝不假装检查过。
 
 The guardvet main MCP server: `guardvet mcp` (stdio) aggregates every
-subcommand as **14 tools**, so you configure one server instead of
+subcommand as **15 tools**, so you configure one server instead of
 one per vet tool. Chinese by default; add `--lang en` for English.
 guardvet is an aggregation layer with no checking logic of its own:
 calls forward to the independently installed tools, and a missing
@@ -107,14 +107,14 @@ Verify with `codex mcp list` and a `doctor` call.
 ```
 
 英文输出把 `args` 改为 `["mcp", "--lang", "en"]`。
-验证：Cursor 设置的 MCP 页应显示 guardvet 已连接、14 个工具；
+验证：Cursor 设置的 MCP 页应显示 guardvet 已连接、15 个工具；
 让 agent 调 `doctor` 复查底层工具。
 
 Project `.cursor/mcp.json` or global `~/.cursor/mcp.json` with the
 JSON above. Verify in Cursor's MCP settings (guardvet connected,
-14 tools) and with a `doctor` call.
+15 tools) and with a `doctor` call.
 
-## 4. 工具表 / Tool table（14 个）
+## 4. 工具表 / Tool table（15 个）
 
 check 类传 `file` 路径（可再用 `args` 追加参数）；其余传 `args`
 数组原样转发。未知/重复参数键直接报错不执行（拼错参数名不会被
@@ -134,6 +134,7 @@ tools both surface as errors.
 | `check_svg` | svgvet | AI 生成 SVG 安全+质量双轴审查 / SVG security + quality vetting | `file`，或 `args: ["--json"]` |
 | `check_csv` | mojivet | 中文 CSV 乱码/长数字/公式注入；修复写新文件 / Chinese CSV check & fix | `file`；修复 `args: ["--fix", "--out", "fixed.csv"]` |
 | `audit_allow` | allowvet | 审计 agent 放行白名单、找静默放行 / Allowlist audit | `args: ["--json"]` 或 `["corpus"]` |
+| `audit_files` | guardvet 自有编排 | 跨工具统一体检+策略门禁+哈希链证据账本 / Unified audit + policy gate + hash-chain evidence | `args: ["--policy","strict","--evidence","e.jsonl","a.zip"]` |
 | `ingest` | ingestvet | 喂 agent 前确定性打包 + 回执对账 / Deterministic pack + receipt | `args: ["pack", "in.xlsx", "--out", "bundle"]` |
 | `receipt` | receiptvet | 回执账本 receipt/1 + 污点授权 taint/1 / Receipt ledger + taint authorization | `args: ["verify", "receipt.json"]` |
 | `probe` | probevet | 有界并行跑外部命令（超时/输出上限/预算）/ Bounded parallel runner | `args: ["run", "--", "git", "--version"]` |
@@ -236,7 +237,7 @@ Glama：
    （仓根 `glama.json` 的 `maintainers` 已写明该账号；
    本人仓通常登录即认领）。
 3. 认领后在 Admin → Listing 核对/修改名称、描述（中英）、
-   分类；检查构建与工具列表是否正确识别 14 个工具，
+   分类；检查构建与工具列表是否正确识别 15 个工具，
    有问题先修仓内 README / 本页再等重新同步。
 
 以上登录、授权与提交动作都涉及本人账号，未经 Alejandro

@@ -49,7 +49,7 @@ guardvet 是**聚合层**，不是把所有工具塞进一个二进制：子命�
 | `guardvet audit [--policy strict\|standard\|report-only] [--evidence <账本>] <文件...>` | **guardvet 自有** | 跨工具统一体检：按扩展名分发一批文件、统一报告、策略门禁、哈希链证据账本（`--verify-evidence` 复核，改一条就断链）；缺失/skipped 不算通过，strict 必须带证据；追加前先复核已有账本，断链拒绝追加不报通过，文件哈希流式全量无大小上限 |
 | `guardvet ingest pack\|verify\|...` | ingestvet | 文件喂 agent 前确定性打包 + 回执对账 |
 | `guardvet receipt seal\|verify\|...` | receiptvet | 确定性回执账本 receipt/1 + 污点授权 taint/1 |
-| `guardvet probe run\|batch\|doctor` | probevet | 有界并行跑外部命令 |
+| `guardvet probe run\|batch\|bench\|doctor` | probevet | 有界并行跑外部命令 |
 | `guardvet ctx assert\|query\|scan\|...` | ctxscrub | 上下文治理：打标、闸门、可撤销账本 |
 | `guardvet course stoploss\|gate\|...` | coursevet | 航向体检 Skill 脚本（止损/交付闸门） |
 | `guardvet make diorama` | dioramafit | 种子生成微缩岛屿 GLB + 预览 |
@@ -105,7 +105,7 @@ guardvet doctor        # 看哪些工具已装、缺的给一键安装命令
 }
 ```
 
-工具名与子命令对应：`check_archive`、`check_office`、`check_svg`、`check_csv`、`audit_allow`、`ingest`、`receipt`、`probe`、`ctx`、`course`、`make_diorama`、`make_poster`、`doctor`、`image_guide`。check 类工具传 `file` 路径；其余传 `args` 数组（原样转发）。底层工具没装时返回错误并附安装命令，不会假装检查过。
+工具名与子命令对应：`check_archive`、`check_office`、`check_svg`、`check_csv`、`audit_allow`、`audit_files`、`ingest`、`receipt`、`probe`、`ctx`、`course`、`make_diorama`、`make_poster`、`doctor`、`image_guide`。check 类工具传 `file` 路径；其余传 `args` 数组（原样转发）。底层工具没装时返回错误并附安装命令，不会假装检查过。
 
 MCP Registry name: `mcp-name: io.github.xiaoyuzhou21/guardvet`（运行 / run: `guardvet mcp`）
 

@@ -49,7 +49,7 @@ guardvet is an **aggregation layer**, not a bundle: subcommands forward to the i
 | `guardvet audit [--policy strict\|standard\|report-only] [--evidence <ledger>] <files...>` | **guardvet-native** | Unified cross-tool audit: dispatch a batch by extension, one report, policy gate, hash-chain evidence ledger (`--verify-evidence`; altering any record breaks the chain); missing/skipped never pass, strict requires evidence; the existing ledger is verified before appending (a broken chain refuses the append), and file hashes are full streaming SHA-256 with no size cap |
 | `guardvet ingest pack\|verify\|...` | ingestvet | Deterministic pack + receipt before feeding files to an agent |
 | `guardvet receipt seal\|verify\|...` | receiptvet | Deterministic receipt ledger (receipt/1) + taint authorization (taint/1) |
-| `guardvet probe run\|batch\|doctor` | probevet | Bounded parallel command runner |
+| `guardvet probe run\|batch\|bench\|doctor` | probevet | Bounded parallel command runner |
 | `guardvet ctx assert\|query\|scan\|...` | ctxscrub | Context governance ledger |
 | `guardvet course stoploss\|gate\|...` | coursevet | Course-check Skill script |
 | `guardvet make diorama` | dioramafit | Seeded miniature island GLB + preview |
@@ -93,7 +93,7 @@ Then run `guardvet doctor`.
 }
 ```
 
-Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `check_csv`, `audit_allow`, `ingest`, `receipt`, `probe`, `ctx`, `course`, `make_diorama`, `make_poster`, `doctor`, `image_guide`. Check tools take a `file` path; others take an `args` array passed through verbatim. A missing underlying tool returns an error with its install command — never a fake pass.
+Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `check_csv`, `audit_allow`, `audit_files`, `ingest`, `receipt`, `probe`, `ctx`, `course`, `make_diorama`, `make_poster`, `doctor`, `image_guide`. Check tools take a `file` path; others take an `args` array passed through verbatim. A missing underlying tool returns an error with its install command — never a fake pass.
 
 ## Skill
 

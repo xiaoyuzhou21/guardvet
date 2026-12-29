@@ -1,3 +1,8 @@
+## v0.5.2 — 2026-12-30
+
+- 修复：`guardvet audit --evidence` 追加到末尾无换行符的已有账本（编辑器/拷贝产出的合法 JSONL）时，先补换行再写新记录。此前新记录直接粘在上一条同一行、账本当场写坏，本次运行却报「证据已追加/全部通过」，随后 `--verify-evidence` 报断链且后续追加全被拒绝，账本砖化。新增回归测试覆盖无末尾换行追加后链完整。文档同步：README（中英）/`docs/mcp.md`/`llms.txt`/路由 Skill 的 MCP 工具清单补齐第 15 个 `audit_files` 并把计数 14 改 15；`probe` 子命令表补 `bench`。
+- Fix: `guardvet audit --evidence` now inserts the missing newline before appending to an existing ledger that does not end with one (valid JSONL from editors/copies). Previously the new record was glued onto the previous line, corrupting the ledger while the run still reported success; verification then reported a broken chain and all later appends were refused. Docs sync: the MCP tool lists in both READMEs, `docs/mcp.md`, `llms.txt` and the routing Skill now include the 15th tool `audit_files` (count 14 -> 15), and the `probe` row lists `bench`.
+
 ## v0.5.1 — 2026-12-30
 
 - 修复 #1：`guardvet audit --evidence` 追加前先复核已有账本哈希链——链已断/格式坏/读不了时拒绝追加、门禁不通过（退出码 1/3），不再把新证据接到不可信的链上还报「全部通过」；账本不存在或为空按新链处理。文件哈希改为流式 SHA-256 去掉 64MiB 上限，证据里始终是被审文件全量哈希；strict 下哈希缺失（文件读不了）算不完整、不通过。空账本 `--verify-evidence` 明示「为空：0 条（尚无证据）」。路由 Skill 补 `guardvet audit` 行与 MCP `audit_files`。

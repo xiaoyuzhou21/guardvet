@@ -60,10 +60,10 @@ vetkit-skills repo is the per-tool collection; prefer this main
 Skill and do not install both packs wholesale. descfit merged
 into `pipefit describe`.
 
-## 3. MCP 入口：一个服务器 14 个工具 / MCP: one server, 14 tools
+## 3. MCP 入口：一个服务器 15 个工具 / MCP: one server, 15 tools
 
 - 运行：`guardvet mcp`（stdio）。工具：`check_archive`、
-  `check_office`、`check_svg`、`check_csv`、`audit_allow`、
+  `check_office`、`check_svg`、`check_csv`、`audit_allow`、`audit_files`、
   `ingest`、`receipt`、`probe`、`ctx`、`course`、
   `make_diorama`、`make_poster`、`doctor`、`image_guide`。
 - check 类传 `file` 路径，其余传 `args` 数组原样转发；返回
@@ -75,7 +75,7 @@ into `pipefit describe`.
 - Registry 名称：`io.github.xiaoyuzhou21/guardvet`
   （元数据见仓根 `server.json`；Glama 认领见 `glama.json`）。
 
-Run `guardvet mcp` over stdio; 14 tools mirror the subcommands.
+Run `guardvet mcp` over stdio; 15 tools mirror the subcommands.
 See docs/mcp.md for Claude Code / Codex / Cursor setup snippets,
 the tool table, and registry/Glama submission preparation.
 

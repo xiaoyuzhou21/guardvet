@@ -258,6 +258,13 @@ jobs:
 
           guardvet ${TAG}: one entry point for the vet tool family — one binary + one MCP server + one routing Skill. Chinese by default, \`--lang en\` for English. The visual app (dmg / setup.exe / msi / deb / AppImage) is on this same page; tar.gz/zip are the developer/CLI builds. Unsigned/not notarized; verify downloads against \`SHA256SUMS.txt\`.
           NOTES
+          # Release notes must state concretely what changed: append this
+          # tag's CHANGELOG section verbatim; fail if it is missing/empty
+          # instead of publishing boilerplate-only notes.
+          awk -v tag="## $TAG " 'index($0,tag)==1{f=1;next} f&&/^## v/{exit} f' CHANGELOG.md > changelog-section.md
+          test -s changelog-section.md
+          { echo; echo "## 本版具体变更 / What changed in $TAG"; echo; cat changelog-section.md; } >> release-notes.md
+          cat release-notes.md
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber
             gh release edit "$TAG" --title "guardvet $TAG" --notes-file release-notes.md

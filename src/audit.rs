@@ -526,11 +526,28 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
     if let Some(path) = &evidence {
         let prev = last_hash(Path::new(path));
         let (line, _) = evidence_line(&prev, &body);
+        // 已有账本末尾可能没有换行（编辑器/拷贝产出的合法 JSONL）：
+        // 直接 writeln 会把新记录粘到上一行、把账本写坏还报通过。
+        // 同一次打开里先看最后一字节，缺换行就先补一个再追加。
         let appended = std::fs::OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(path)
-            .and_then(|mut f| writeln!(f, "{}", line));
+            .and_then(|mut f| {
+                use std::io::{Seek, SeekFrom};
+                let len = f.metadata()?.len();
+                let need_sep = len > 0 && {
+                    f.seek(SeekFrom::End(-1))?;
+                    let mut b = [0u8; 1];
+                    f.read_exact(&mut b)?;
+                    b[0] != b'\n'
+                };
+                if need_sep {
+                    writeln!(f)?;
+                }
+                writeln!(f, "{}", line)
+            });
         if appended.is_err() {
             return (
                 lang.t(
@@ -693,6 +710,39 @@ mod tests {
             Lang::Zh,
         );
         assert_eq!(code, 0);
+        let (_, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
+        assert_eq!(code, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evidence_append_after_missing_trailing_newline() {
+        // 账本末尾无换行（合法 JSONL）时追加不能把两条粘成一行：
+        // 此前追加报通过、随后自检断链且后续追加全被拒绝，账本砖化。
+        let dir = std::env::temp_dir().join(format!("gv-audit-nonl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("e.jsonl");
+        let _ = std::fs::remove_file(&ledger);
+        let args = |ledger: &std::path::Path| {
+            vec![
+                "--policy".to_string(),
+                "report-only".to_string(),
+                "--evidence".to_string(),
+                ledger.display().to_string(),
+                "x.rar".to_string(),
+            ]
+        };
+        let (_, code) = execute(&args(&ledger), Lang::Zh);
+        assert_eq!(code, 0);
+        let text = std::fs::read_to_string(&ledger).unwrap();
+        std::fs::write(&ledger, text.trim_end_matches('\n')).unwrap();
+        let (_, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
+        assert_eq!(code, 0);
+        let (_, code) = execute(&args(&ledger), Lang::Zh);
+        assert_eq!(code, 0);
+        let text = std::fs::read_to_string(&ledger).unwrap();
+        assert!(text.ends_with('\n'));
+        assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), 2);
         let (_, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
         assert_eq!(code, 0);
         let _ = std::fs::remove_dir_all(&dir);

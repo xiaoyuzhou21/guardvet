@@ -1,11 +1,11 @@
 ---
 name: guardvet
-description: "守验 guardvet 主 Skill：动手之前先检查。一个 Skill 路由全部 vet 工具——解压陌生压缩包、发送 Office 文件、AI 生成 SVG 入库、中文 CSV 乱码/长数字/公式注入、信任 agent 放行白名单、把文件喂给 agent、完成回执与污点授权、有界并行跑命令、上下文污染治理、航向止损与交付闸门、微缩岛屿、GPX 海报、照片元数据与批量图片处理；先跑 guardvet doctor，再按场景调用 guardvet 子命令或 guardvet mcp 的 14 个 MCP 工具。Use as the single entry point before extracting archives, sending Office files, inlining SVG, importing Chinese CSV, trusting allowlists, ingesting files, sealing receipts, running bounded commands, governing context, or making dioramas/posters."
+description: "守验 guardvet 主 Skill：动手之前先检查。一个 Skill 路由全部 vet 工具——解压陌生压缩包、发送 Office 文件、AI 生成 SVG 入库、中文 CSV 乱码/长数字/公式注入、信任 agent 放行白名单、把文件喂给 agent、完成回执与污点授权、有界并行跑命令、上下文污染治理、航向止损与交付闸门、微缩岛屿、GPX 海报、照片元数据与批量图片处理；先跑 guardvet doctor，再按场景调用 guardvet 子命令或 guardvet mcp 的 15 个 MCP 工具。Use as the single entry point before extracting archives, sending Office files, inlining SVG, importing Chinese CSV, trusting allowlists, ingesting files, sealing receipts, running bounded commands, governing context, or making dioramas/posters."
 license: MIT
 compatibility: "需要 guardvet 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，guardvet 本身不内嵌检查逻辑。Requires the guardvet binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.5.1"
+  version: "0.5.2"
   homepage: "https://github.com/xiaoyuzhou21/guardvet"
 ---
 
