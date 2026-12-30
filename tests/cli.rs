@@ -633,6 +633,69 @@ fn mcp_rejects_unknown_args_and_oversized_line() {
     );
 }
 
+/// MCP 的 doctor/image_guide 与 CLI 同规矩：未知参数报错不静默忽略，
+/// image meta 只回 meta 一段，doctor --json 回与 CLI 相同的 JSON 结构。
+/// 此前 MCP 两者都吞掉 args：image_guide ["bogus"] 也报成功、
+/// ["meta"] 回两段，doctor ["--jsoon"] 悄悄退化成文本报告。
+#[test]
+fn mcp_doctor_and_image_guide_strict_args() {
+    let home = temp_dir("mcphome-strict");
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", "/nonexistent-guardvet-test")
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for line in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"image_guide","arguments":{"args":["bogus"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"image_guide","arguments":{"args":["meta"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"image_guide","arguments":{"args":["meta","batch"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"doctor","arguments":{"args":["--jsoon"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"doctor","arguments":{"args":["--json"]}}}"#,
+        ] {
+            writeln!(stdin, "{}", line).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "mcp server crashed");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 5, "one reply per request: {}", stdout);
+    assert!(
+        lines[0].contains("\"isError\":true") && lines[0].contains("未知子命令"),
+        "bogus image subcommand must error: {}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("\"isError\":false")
+            && lines[1].contains("metamop")
+            && !lines[1].contains("dragpic-studio"),
+        "meta must return only the meta section: {}",
+        lines[1]
+    );
+    assert!(
+        lines[2].contains("\"isError\":true"),
+        "extra image args must error: {}",
+        lines[2]
+    );
+    assert!(
+        lines[3].contains("\"isError\":true") && lines[3].contains("未知参数"),
+        "doctor --jsoon must error, not degrade to text: {}",
+        lines[3]
+    );
+    // doctor --json：工具全缺失故 isError 为 true，但文本是 JSON 结构
+    assert!(
+        lines[4].contains("\\\"tool\\\":\\\"guardvet\\\"") && lines[4].contains("\\\"missing\\\""),
+        "doctor --json must return the CLI JSON structure: {}",
+        lines[4]
+    );
+}
+
 /// doctor/image/mcp 的未知参数是用法错误（退出 2），不静默忽略
 /// （--jsoon 拼错不能悄悄退化成文本 doctor 还报成功路径）。
 #[test]

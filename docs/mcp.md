@@ -142,8 +142,8 @@ tools both surface as errors.
 | `course` | coursevet（Skill 脚本） | 航向体检：止损/交付闸门/污染扫描 / Course check: stoploss & gates | `args: ["stoploss", "..."]` |
 | `make_diorama` | dioramafit | 种子生成微缩岛屿 GLB + 预览 / Seeded miniature island | `args: ["--seed", "7", "--json"]` |
 | `make_poster` | routeposter | GPX 竖屏动画 SVG 海报 / GPX vertical animated poster | `args: ["track.gpx", "--json"]` |
-| `doctor` | — | 全部工具安装状态，缺失给安装命令 / Installation status of every tool | 无参数 / none |
-| `image_guide` | metamop / dragpic-studio（网页工具） | 照片元数据与批量图片的网页工具入口（无 CLI）/ Image web-tool guide, no CLI | 可选 `args: ["meta"]` 或 `["batch"]` |
+| `doctor` | — | 全部工具安装状态，缺失给安装命令 / Installation status of every tool | 可选 `args: ["--json"]`（与 CLI `doctor --json` 同结构）；未知参数报错 / optional `args: ["--json"]`, unknown args are an error |
+| `image_guide` | metamop / dragpic-studio（网页工具） | 照片元数据与批量图片的网页工具入口（无 CLI）/ Image web-tool guide, no CLI | 可选 `args: ["meta"]` 或 `["batch"]`（只回对应一段）；未知子命令报错 / unknown subcommand is an error |
 
 退出码语义与 CLI 一致：`0` 可继续 · `1` 有发现（停下读报告）·
 `2` 用法错误 · `127` 工具未装；细码（receipt 4、probe 124/125、

@@ -1,3 +1,8 @@
+## v0.5.3 — 2026-12-30
+
+- 修复：MCP 的 `doctor` 与 `image_guide` 不再静默吞掉 `args`，与 CLI 同规矩。此前 `image_guide` 传 `["bogus"]` 也报成功、`["meta"]` 回两段链接，`doctor` 传 `["--jsoon"]` 悄悄退化成文本报告。现在 `image_guide` 的 `["meta"]`/`["batch"]` 只回对应一段、未知子命令或多余参数明确报错；`doctor` 只认无参数或 `["--json"]`（返回与 CLI `doctor --json` 相同的 JSON 结构，文本报告也带上各工具版本），未知参数报错不执行。CLI 与 MCP 共用同一份 image 说明与 doctor JSON 生成，文案不再两处漂移。新增 MCP 严格参数回归测试。
+- Fix: the MCP `doctor` and `image_guide` tools no longer silently swallow `args`; they follow the same rules as the CLI. Previously `image_guide` with `["bogus"]` still reported success and `["meta"]` returned both sections, and `doctor` with `["--jsoon"]` quietly degraded to the text report. Now `["meta"]`/`["batch"]` return only that section and unknown/extra arguments are an explicit error; `doctor` accepts only no args or `["--json"]` (the same JSON structure as CLI `doctor --json`, and the text report now includes tool versions). CLI and MCP share one image-guide text and one doctor-JSON builder so they cannot drift apart.
+
 ## v0.5.2 — 2026-12-30
 
 - 修复：`guardvet audit --evidence` 追加到末尾无换行符的已有账本（编辑器/拷贝产出的合法 JSONL）时，先补换行再写新记录。此前新记录直接粘在上一条同一行、账本当场写坏，本次运行却报「证据已追加/全部通过」，随后 `--verify-evidence` 报断链且后续追加全被拒绝，账本砖化。新增回归测试覆盖无末尾换行追加后链完整。文档同步：README（中英）/`docs/mcp.md`/`llms.txt`/路由 Skill 的 MCP 工具清单补齐第 15 个 `audit_files` 并把计数 14 改 15；`probe` 子命令表补 `bench`。

@@ -517,7 +517,9 @@ fn exec_course(rest: &[String], lang: Lang) -> i32 {
 
 /// image 组是网页工具（metamop / dragpic-studio），没有 CLI：
 /// 诚实给出入口，不假装能在终端里跑。
-fn image_guide(what: Option<&str>, lang: Lang) -> i32 {
+/// image 组说明文本（CLI 与 MCP 共用一份，避免两处文案漂移）：
+/// meta/batch 只给对应一段，无参数给两段，未知子命令明确报错。
+fn image_guide_text(what: Option<&str>, lang: Lang) -> Result<String, String> {
     let meta = lang.t(
         "image meta — 发照片前查 GPS/设备等元数据泄漏（metamop，网页版，本地处理不上传）\n  在线/下载：https://github.com/xiaoyuzhou21/metamop\n  它是单页网页工具，没有 CLI；把照片拖进页面即可，三档清除后会复检。",
         "image meta — check photos for GPS/device metadata leaks before sending (metamop, web app, local-only)\n  Get it: https://github.com/xiaoyuzhou21/metamop\n  It is a single-page web tool with no CLI; drop photos into the page.",
@@ -527,27 +529,35 @@ fn image_guide(what: Option<&str>, lang: Lang) -> i32 {
         "image batch — batch convert/resize/compress/watermark images (dragpic-studio, web app, local-only)\n  Get it: https://github.com/xiaoyuzhou21/dragpic-studio/releases\n  It is a browser tool (ImageMagick WASM) with no CLI; the offline single-file build opens by double-click.",
     );
     match what {
-        Some("meta") => println!("{}", meta),
-        Some("batch") => println!("{}", batch),
-        None => println!("{}\n\n{}", meta, batch),
-        Some(other) => {
-            eprintln!(
-                "{}",
-                lang.t(
-                    &format!(
-                        "未知子命令 `image {}`，可用：image meta | image batch",
-                        other
-                    ),
-                    &format!(
-                        "Unknown subcommand `image {}`, use: image meta | image batch",
-                        other
-                    ),
-                )
-            );
-            return 2;
+        Some("meta") => Ok(meta.to_string()),
+        Some("batch") => Ok(batch.to_string()),
+        None => Ok(format!("{}\n\n{}", meta, batch)),
+        Some(other) => Err(lang
+            .t(
+                &format!(
+                    "未知子命令 `image {}`，可用：image meta | image batch",
+                    other
+                ),
+                &format!(
+                    "Unknown subcommand `image {}`, use: image meta | image batch",
+                    other
+                ),
+            )
+            .to_string()),
+    }
+}
+
+fn image_guide(what: Option<&str>, lang: Lang) -> i32 {
+    match image_guide_text(what, lang) {
+        Ok(text) => {
+            println!("{}", text);
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            2
         }
     }
-    0
 }
 
 // -------------------------------------------------------------- doctor 体检
@@ -732,29 +742,34 @@ fn doctor_rows(lang: Lang) -> Vec<DoctorRow> {
     rows
 }
 
+/// doctor 的 JSON 报告（CLI --json 与 MCP doctor 共用同一份结构）。
+fn doctor_json(rows: &[DoctorRow], missing: usize) -> String {
+    let mut s = String::from("{\"tool\":\"guardvet\",\"version\":\"");
+    s.push_str(VERSION);
+    s.push_str("\",\"tools\":[");
+    for (i, r) in rows.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!(
+            "{{\"name\":\"{}\",\"kind\":\"{}\",\"found\":{},\"path\":{},\"version\":{},\"install_hint\":{}}}",
+            r.name,
+            r.kind,
+            r.found,
+            json_opt_str(r.path.as_deref()),
+            json_opt_str(r.version.as_deref()),
+            json_opt_str(r.hint.as_deref()),
+        ));
+    }
+    s.push_str(&format!("],\"missing\":{}}}", missing));
+    s
+}
+
 fn doctor(lang: Lang, json: bool) -> i32 {
     let rows = doctor_rows(lang);
     let missing = rows.iter().filter(|r| !r.found).count();
     if json {
-        let mut s = String::from("{\"tool\":\"guardvet\",\"version\":\"");
-        s.push_str(VERSION);
-        s.push_str("\",\"tools\":[");
-        for (i, r) in rows.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            s.push_str(&format!(
-                "{{\"name\":\"{}\",\"kind\":\"{}\",\"found\":{},\"path\":{},\"version\":{},\"install_hint\":{}}}",
-                r.name,
-                r.kind,
-                r.found,
-                json_opt_str(r.path.as_deref()),
-                json_opt_str(r.version.as_deref()),
-                json_opt_str(r.hint.as_deref()),
-            ));
-        }
-        s.push_str(&format!("],\"missing\":{}}}", missing));
-        println!("{}", s);
+        println!("{}", doctor_json(&rows, missing));
     } else {
         println!(
             "{}",
@@ -1132,8 +1147,8 @@ const MCP_TOOLS: &[McpTool] = &[
         desc_zh: "跨工具统一体检（guardvet 自有编排）：按扩展名分发一批文件、统一报告、策略门禁、哈希链证据账本。args 数组，如 [\"--json\",\"a.zip\",\"b.svg\"] / [\"--verify-evidence\",\"e.jsonl\"]。",
         desc_en: "Unified cross-tool audit (guardvet-native): dispatch files by extension, one report, policy gate, hash-chain evidence. args array." },
     McpTool { name: "doctor", prefix: &["doctor"], file_arg: false,
-        desc_zh: "查全部 vet 工具的安装状态与版本，缺失的给出安装命令。无参数。",
-        desc_en: "Report installation status of every vet tool, with install commands for missing ones. No args." },
+        desc_zh: "查全部 vet 工具的安装状态与版本，缺失的给出安装命令。args 可选 [\"--json\"] 返回与 CLI doctor --json 相同的 JSON；未知参数报错，不静默忽略。",
+        desc_en: "Report installation status of every vet tool, with install commands for missing ones. Optional args [\"--json\"] for the same JSON as CLI `doctor --json`; unknown args are an error, never ignored." },
     McpTool { name: "image_guide", prefix: &["image"], file_arg: false,
         desc_zh: "图像组入口说明：metamop（照片元数据泄漏）/ dragpic-studio（批量图片处理）是网页工具、无 CLI，返回获取地址。args 可选 [\"meta\"] 或 [\"batch\"]。",
         desc_en: "Image tools guide: metamop / dragpic-studio are web tools with no CLI; returns where to get them. Optional args [\"meta\"] or [\"batch\"]." },
@@ -1237,15 +1252,41 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
             return (out, code != 0);
         }
         "doctor" => {
+            // 与 CLI 一致：只认无参数或 --json，未知参数明确报错，
+            // 不静默忽略后拿文本报告冒充成功（拼错 --jsoon 同理）。
+            let json = match extra.as_slice() {
+                [] => false,
+                [a] if a == "--json" => true,
+                _ => {
+                    return (
+                        lang.t(
+                            &format!(
+                                "未知参数 `{}`：doctor 只接受无参数或 [\"--json\"]；未执行。",
+                                extra.join(" ")
+                            ),
+                            &format!(
+                                "Unknown argument(s) `{}`: doctor accepts no args or [\"--json\"]; nothing was run.",
+                                extra.join(" ")
+                            ),
+                        )
+                        .to_string(),
+                        true,
+                    )
+                }
+            };
             let rows = doctor_rows(lang);
             let missing = rows.iter().filter(|r| !r.found).count();
+            if json {
+                return (doctor_json(&rows, missing), missing > 0);
+            }
             let mut text = String::new();
             for r in &rows {
                 text.push_str(&format!(
-                    "{} {} {}\n",
+                    "{} {} {} {}\n",
                     if r.found { "[ok]" } else { "[missing]" },
                     r.name,
-                    r.path.as_deref().unwrap_or("")
+                    r.path.as_deref().unwrap_or(""),
+                    r.version.as_deref().unwrap_or("")
                 ));
                 if let Some(h) = &r.hint {
                     text.push_str(h);
@@ -1255,22 +1296,32 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
             return (text, missing > 0);
         }
         "image_guide" => {
-            // 复用 CLI 文案：直接拼两段说明
-            let mut buf = Vec::new();
-            let _ = writeln!(buf, "metamop: https://github.com/xiaoyuzhou21/metamop");
-            let _ = writeln!(
-                buf,
-                "dragpic-studio: https://github.com/xiaoyuzhou21/dragpic-studio/releases"
-            );
-            let _ = writeln!(
-                buf,
-                "{}",
-                lang.t(
-                    "两者都是本地处理的网页工具，没有 CLI；guardvet 不假装能在终端里跑它们。",
-                    "Both are local-only web tools with no CLI; guardvet does not pretend to run them in a terminal."
-                )
-            );
-            return (String::from_utf8_lossy(&buf).into_owned(), false);
+            // 与 CLI image 一致：meta/batch 只回对应一段，未知子命令
+            // 或多余参数报错，绝不静默回两段链接冒充成功。
+            let what = match extra.as_slice() {
+                [] => None,
+                [a] => Some(a.as_str()),
+                _ => {
+                    return (
+                        lang.t(
+                            &format!(
+                                "参数过多 `{}`：image_guide 只接受 []、[\"meta\"] 或 [\"batch\"]；未执行。",
+                                extra.join(" ")
+                            ),
+                            &format!(
+                                "Too many arguments `{}`: image_guide accepts [], [\"meta\"] or [\"batch\"]; nothing was run.",
+                                extra.join(" ")
+                            ),
+                        )
+                        .to_string(),
+                        true,
+                    )
+                }
+            };
+            return match image_guide_text(what, lang) {
+                Ok(text) => (text, false),
+                Err(e) => (e, true),
+            };
         }
         "course" => {
             return match course_script() {
