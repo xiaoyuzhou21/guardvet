@@ -854,7 +854,7 @@ pub(crate) fn json_escape(s: &str) -> String {
 // ---------------------------------------------------------- 极简 JSON 解析
 
 #[derive(Debug, Clone, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     /// 数字存原始词素：大整数/高精度小数逐字保留，不经 f64 改写
@@ -866,20 +866,20 @@ enum Json {
 }
 
 impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
             _ => None,
         }
     }
     /// 序列化回 JSON（用于回显 id 等）。
-    fn dump(&self) -> String {
+    pub(crate) fn dump(&self) -> String {
         match self {
             Json::Null => "null".to_string(),
             Json::Bool(b) => b.to_string(),
@@ -1123,7 +1123,7 @@ fn parse_json(s: &str) -> Option<Json> {
 }
 
 /// 配置文件专用：重复键一律拒绝（见 Parser::strict_duplicates）。
-fn parse_json_strict(s: &str) -> Option<Json> {
+pub(crate) fn parse_json_strict(s: &str) -> Option<Json> {
     parse_json_mode(s, true)
 }
 

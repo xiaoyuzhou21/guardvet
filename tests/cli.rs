@@ -958,3 +958,231 @@ fn mcp_envelope_strict_and_notifications_never_run() {
     );
     assert!(lines[10].contains("\"id\":99"), "{}", lines[10]);
 }
+
+/// issue #4：空账本 verify 必须非零；strict 不得在已存在空账本上静默起新链。
+#[test]
+fn audit_evidence_empty_ledger_rejected() {
+    let dir = temp_dir("audit-empty");
+    let ledger = dir.join("e.jsonl");
+    std::fs::write(&ledger, "").unwrap();
+    let lp = ledger.to_str().unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", lp]);
+    assert_ne!(code, 0, "empty ledger verify must fail: {}", out);
+    assert!(out.contains("为空"), "{}", out);
+    // strict + 已存在空账本：拒绝且不写入
+    let (code, out, _) = run(&["audit", "--policy", "strict", "--evidence", lp, "x.rar"]);
+    assert_ne!(code, 0, "strict on empty ledger must fail: {}", out);
+    assert!(out.contains("空"), "{}", out);
+    assert_eq!(std::fs::read_to_string(&ledger).unwrap(), "");
+    // strict + 不存在账本：才是新链（x.rar skipped 门禁码 1，但证据应落账）
+    let fresh = dir.join("fresh.jsonl");
+    let fp = fresh.to_str().unwrap();
+    let (code, out, _) = run(&["audit", "--policy", "strict", "--evidence", fp, "x.rar"]);
+    assert_eq!(code, 1, "skipped gate: {}", out);
+    assert!(fresh.exists());
+    let (code, out, _) = run(&["audit", "--verify-evidence", fp]);
+    assert_eq!(code, 0, "fresh chain verifies: {}", out);
+}
+
+/// issue #4：verify 必须真 JSON 严格解析——合法 JSON 加空格通过，
+/// 额外/重复键、改 format、非 JSON 行一律拒绝。
+#[test]
+fn audit_evidence_verify_strict_json() {
+    let dir = temp_dir("audit-strict-json");
+    let ledger = dir.join("e.jsonl");
+    let lp = ledger.to_str().unwrap().to_string();
+    let (code, out, _) = run(&[
+        "audit",
+        "--policy",
+        "report-only",
+        "--evidence",
+        &lp,
+        "x.rar",
+    ]);
+    assert_eq!(code, 0, "{}", out);
+    let orig = std::fs::read_to_string(&ledger).unwrap();
+
+    // 合法 JSON 仅加空格（结构处）：应通过
+    let spaced = orig
+        .replace("\":\"", "\" : \"")
+        .replace(",\"", ", \"")
+        .replace("\":[", "\" : [")
+        .replace("\":{", "\" : {")
+        .replace("\":true", "\" : true")
+        .replace("\":null", "\" : null");
+    assert_ne!(spaced, orig);
+    std::fs::write(&ledger, &spaced).unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
+    assert_eq!(code, 0, "spaced legal JSON must pass: {}", out);
+
+    // 顶层额外键：拒绝
+    let extra = format!(
+        "{},\"extra\":1}}\n",
+        orig.trim_end().strip_suffix('}').unwrap()
+    );
+    std::fs::write(&ledger, &extra).unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
+    assert_ne!(code, 0, "extra top-level key must fail: {}", out);
+
+    // record 内额外键：拒绝
+    let rec_extra = orig.replacen("\"entries\":[", "\"extra\":1,\"entries\":[", 1);
+    std::fs::write(&ledger, &rec_extra).unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
+    assert_ne!(code, 0, "extra record key must fail: {}", out);
+
+    // 重复键：拒绝
+    let dup = orig.replacen(
+        "\"format\":\"guardvet-evidence/1\"",
+        "\"format\":\"guardvet-evidence/1\",\"format\":\"guardvet-evidence/1\"",
+        1,
+    );
+    std::fs::write(&ledger, &dup).unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
+    assert_ne!(code, 0, "duplicate key must fail: {}", out);
+
+    // 改 format 值：拒绝
+    let badfmt = orig.replace("guardvet-evidence/1", "guardvet-evidence/2");
+    std::fs::write(&ledger, &badfmt).unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
+    assert_ne!(code, 0, "bad format must fail: {}", out);
+
+    // 非 JSON 行：拒绝
+    std::fs::write(&ledger, format!("{}not json\n", orig)).unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
+    assert_ne!(code, 0, "non-JSON line must fail: {}", out);
+
+    // 字段类型错（pass 改字符串）：拒绝
+    let badtype = orig.replace("\"pass\":false", "\"pass\":\"false\"");
+    std::fs::write(&ledger, &badtype).unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
+    assert_ne!(code, 0, "wrong field type must fail: {}", out);
+}
+
+/// issue #4：--evidence 拒绝非普通文件与账本=被审文件。
+#[cfg(unix)]
+#[test]
+fn audit_evidence_rejects_non_regular_and_self() {
+    let dir = temp_dir("audit-nonregular");
+    // /dev/null 作账本：不得报证据已追加
+    let (code, out, _) = run(&[
+        "audit",
+        "--policy",
+        "report-only",
+        "--evidence",
+        "/dev/null",
+        "x.rar",
+    ]);
+    assert_ne!(code, 0, "/dev/null ledger must fail: {}", out);
+    assert!(out.contains("非普通文件"), "{}", out);
+    // verify /dev/null（空）同样非零
+    let (code, out, _) = run(&["audit", "--verify-evidence", "/dev/null"]);
+    assert_ne!(code, 0, "verify /dev/null must fail: {}", out);
+    // 目录作账本
+    let dp = dir.to_str().unwrap().to_string();
+    let (code, out, _) = run(&[
+        "audit",
+        "--policy",
+        "report-only",
+        "--evidence",
+        &dp,
+        "x.rar",
+    ]);
+    assert_ne!(code, 0, "directory ledger must fail: {}", out);
+    assert!(out.contains("非普通文件"), "{}", out);
+    // 符号链接指向 /dev/null
+    let link = dir.join("link.jsonl");
+    std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+    let lp = link.to_str().unwrap().to_string();
+    let (code, out, _) = run(&[
+        "audit",
+        "--policy",
+        "report-only",
+        "--evidence",
+        &lp,
+        "x.rar",
+    ]);
+    assert_ne!(code, 0, "symlink to /dev/null must fail: {}", out);
+    assert!(out.contains("非普通文件"), "{}", out);
+    // 账本 = 被审文件：拒绝且文件不变
+    let target = dir.join("a.rar");
+    std::fs::write(&target, "original").unwrap();
+    let tp = target.to_str().unwrap().to_string();
+    let (code, out, _) = run(&["audit", "--policy", "report-only", "--evidence", &tp, &tp]);
+    assert_ne!(code, 0, "ledger==audited must fail: {}", out);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+    // 经符号链接指向被审文件：同样拒绝
+    let link2 = dir.join("link2.jsonl");
+    std::os::unix::fs::symlink(&target, &link2).unwrap();
+    let l2 = link2.to_str().unwrap().to_string();
+    let (code, out, _) = run(&["audit", "--policy", "report-only", "--evidence", &l2, &tp]);
+    assert_ne!(code, 0, "symlink ledger==audited must fail: {}", out);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+}
+
+/// issue #4：FIFO 作账本必须立即拒绝，不得挂起。
+#[cfg(unix)]
+#[test]
+fn audit_evidence_rejects_fifo_without_hanging() {
+    let dir = temp_dir("audit-fifo");
+    let fifo = dir.join("e.fifo");
+    let st = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(st.success());
+    let fp = fifo.to_str().unwrap().to_string();
+    let (code, out, _) = run(&[
+        "audit",
+        "--policy",
+        "report-only",
+        "--evidence",
+        &fp,
+        "x.rar",
+    ]);
+    assert_ne!(code, 0, "FIFO ledger must fail: {}", out);
+    assert!(out.contains("非普通文件"), "{}", out);
+    let (code, out, _) = run(&["audit", "--verify-evidence", &fp]);
+    assert_ne!(code, 0, "verify FIFO must fail: {}", out);
+}
+
+/// issue #4：并发追加后链完整——多进程同时写同一账本，
+/// 不得同 prev、不得粘行，verify 必须通过且条数齐全。
+#[test]
+fn audit_evidence_concurrent_appends_chain_intact() {
+    let dir = temp_dir("audit-concurrent");
+    let ledger = dir.join("e.jsonl");
+    let lp = ledger.to_str().unwrap().to_string();
+    let n = 24;
+    let handles: Vec<_> = (0..n)
+        .map(|_| {
+            let lp = lp.clone();
+            std::thread::spawn(move || {
+                let out = guardvet()
+                    .args([
+                        "audit",
+                        "--policy",
+                        "report-only",
+                        "--evidence",
+                        &lp,
+                        "x.rar",
+                    ])
+                    .output()
+                    .unwrap();
+                (
+                    out.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&out.stdout).into_owned(),
+                )
+            })
+        })
+        .collect();
+    for h in handles {
+        let (code, out) = h.join().unwrap();
+        assert_eq!(code, 0, "concurrent append must succeed: {}", out);
+    }
+    let text = std::fs::read_to_string(&ledger).unwrap();
+    assert_eq!(
+        text.lines().filter(|l| !l.trim().is_empty()).count(),
+        n,
+        "all records present, no glued lines:\n{}",
+        text
+    );
+    let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
+    assert_eq!(code, 0, "chain intact after concurrency: {}", out);
+}

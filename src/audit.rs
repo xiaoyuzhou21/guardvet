@@ -7,8 +7,10 @@
 //! 上一条记录的哈希，事后改任何一条都会断链，可 --verify-evidence 复核。
 //! 工具缺失/不支持的格式如实标 missing/skipped，绝不算通过。
 
-use crate::{json_escape, locate, read_capped, status_code, Lang, VERSION};
-use std::io::{Read, Write};
+use crate::{
+    json_escape, locate, parse_json_strict, read_capped, status_code, Json, Lang, VERSION,
+};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -136,6 +138,12 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
 fn sha256_file(path: &Path) -> Option<String> {
     // 流式哈希，无大小上限：证据里必须是被审文件的全量哈希；
     // 读不了才返回 None（strict 下哈希缺失算不完整、不通过）。
+    if !std::fs::metadata(path)
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return None;
+    }
     let mut f = std::fs::File::open(path).ok()?;
     let mut h = Sha256::new();
     let mut buf = [0u8; 65536];
@@ -253,6 +261,10 @@ fn verdict(entries: &[Entry], policy: Policy) -> (bool, i32) {
 }
 
 // ---------------------------------------------------------------- 证据账本
+//
+// 哈希链防的是「中间篡改」：改任何一条已有记录都会断链。它不防截断
+// （删尾条后剩下的链仍自洽）也不防整本替换——要防这两样，把最新一条
+// 的 hash（head）锚定到账本之外（提交进 git、发到别处存证）再比对。
 
 fn evidence_line(prev: &str, body: &str) -> (String, String) {
     let hash = sha256_hex(format!("{}\n{}", prev, body).as_bytes());
@@ -265,54 +277,140 @@ fn evidence_line(prev: &str, body: &str) -> (String, String) {
     )
 }
 
-fn last_hash(path: &Path) -> String {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return "0".repeat(64);
-    };
-    for line in text.lines().rev() {
-        if let Some(pos) = line.find("\"hash\":\"") {
-            let rest = &line[pos + 8..];
-            if rest.len() >= 64 {
-                return rest[..64].to_string();
-            }
-        }
-    }
-    "0".repeat(64)
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return (
-            lang.t("证据账本读不了", "cannot read evidence ledger")
-                .to_string(),
-            2,
-        );
+/// 对象字段集合恰为预期（不多不少；重复键已在严格解析层拒绝）。
+fn exact_keys<'a>(v: &'a Json, expected: &[&str]) -> Option<&'a [(String, Json)]> {
+    let Json::Obj(pairs) = v else { return None };
+    if pairs.len() != expected.len()
+        || !expected.iter().all(|k| pairs.iter().any(|(pk, _)| pk == k))
+    {
+        return None;
+    }
+    Some(pairs)
+}
+
+fn is_hash_or_null(v: &Json) -> bool {
+    match v {
+        Json::Null => true,
+        Json::Str(s) => is_hex64(s),
+        _ => false,
+    }
+}
+
+/// record 的字段集合与类型严格校验（与 execute 生成的报告体同构）。
+fn valid_record(v: &Json) -> bool {
+    if exact_keys(
+        v,
+        &["tool", "version", "command", "policy", "pass", "entries"],
+    )
+    .is_none()
+    {
+        return false;
+    }
+    if v.get("tool").and_then(|x| x.as_str()) != Some("guardvet")
+        || v.get("command").and_then(|x| x.as_str()) != Some("audit")
+        || !matches!(
+            v.get("policy").and_then(|x| x.as_str()),
+            Some("strict" | "standard" | "report-only")
+        )
+        || !matches!(v.get("version"), Some(Json::Str(s)) if !s.is_empty())
+        || !matches!(v.get("pass"), Some(Json::Bool(_)))
+    {
+        return false;
+    }
+    let Some(Json::Arr(entries)) = v.get("entries") else {
+        return false;
+    };
+    if entries.is_empty() {
+        return false;
+    }
+    entries.iter().all(|e| {
+        exact_keys(
+            e,
+            &[
+                "file",
+                "tool",
+                "status",
+                "exit",
+                "file_sha256",
+                "output_sha256",
+            ],
+        )
+        .is_some()
+            && matches!(e.get("file"), Some(Json::Str(_)))
+            && match e.get("tool") {
+                Some(Json::Null) => true,
+                Some(Json::Str(t)) => {
+                    matches!(t.as_str(), "unpackvet" | "sendvet" | "svgvet" | "mojivet")
+                }
+                _ => false,
+            }
+            && matches!(
+                e.get("status").and_then(|x| x.as_str()),
+                Some("pass" | "findings" | "error" | "missing" | "skipped")
+            )
+            && match e.get("exit") {
+                Some(Json::Null) => true,
+                Some(Json::Num(n)) => {
+                    n.bytes().all(|b| b.is_ascii_digit() || b == b'-') && n.parse::<i64>().is_ok()
+                }
+                _ => false,
+            }
+            && e.get("file_sha256").map(is_hash_or_null).unwrap_or(false)
+            && e.get("output_sha256").map(is_hash_or_null).unwrap_or(false)
+    })
+}
+
+/// 逐行真 JSON 严格解析复核整本账本。Ok((条数, head hash))；
+/// Err((说明, 退出码))。空账本（0 条）是失败不是成功：无证据可复核。
+/// 合法 JSON 加空格/换行缩进不影响判定——哈希按 record 的规范
+/// 序列化（Json::dump）重算，空白不进哈希。
+fn verify_text(text: &str, lang: Lang) -> Result<(usize, String), (String, i32)> {
+    let bad = |n: usize| {
+        (
+            format!(
+                "{} #{}",
+                lang.t(
+                    "账本格式坏（非严格 JSON/字段集合或类型不对）",
+                    "bad ledger line (not strict JSON / wrong fields or types)"
+                ),
+                n
+            ),
+            1,
+        )
     };
     let mut prev = "0".repeat(64);
     let mut n = 0usize;
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+    for line in text.lines() {
         n += 1;
-        let get = |key: &str| -> Option<String> {
-            let pat = format!("\"{}\":\"", key);
-            let pos = line.find(&pat)? + pat.len();
-            let rest = &line[pos..];
-            Some(rest[..rest.find('"')?].to_string())
+        if line.trim().is_empty() {
+            return Err(bad(n));
+        }
+        let Some(v) = parse_json_strict(line) else {
+            return Err(bad(n));
         };
-        let (Some(p), Some(h)) = (get("prev"), get("hash")) else {
-            return (
-                format!("{} #{}", lang.t("账本格式坏", "bad ledger line"), n),
-                1,
-            );
+        if exact_keys(&v, &["format", "prev", "hash", "record"]).is_none()
+            || v.get("format").and_then(|x| x.as_str()) != Some("guardvet-evidence/1")
+        {
+            return Err(bad(n));
+        }
+        let (Some(p), Some(h), Some(record)) = (
+            v.get("prev").and_then(|x| x.as_str()),
+            v.get("hash").and_then(|x| x.as_str()),
+            v.get("record"),
+        ) else {
+            return Err(bad(n));
         };
-        let Some(rpos) = line.find("\"record\":") else {
-            return (
-                format!("{} #{}", lang.t("账本格式坏", "bad ledger line"), n),
-                1,
-            );
-        };
-        let body = line[rpos + 9..].strip_suffix('}').unwrap_or("");
-        if p != prev || sha256_hex(format!("{}\n{}", p, body).as_bytes()) != h {
-            return (
+        if !is_hex64(p) || !is_hex64(h) || !valid_record(record) {
+            return Err(bad(n));
+        }
+        if p != prev || sha256_hex(format!("{}\n{}", p, record.dump()).as_bytes()) != h {
+            return Err((
                 format!(
                     "{} #{}",
                     lang.t(
@@ -322,29 +420,338 @@ pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
                     n
                 ),
                 1,
-            );
+            ));
         }
-        prev = h;
+        prev = h.to_string();
     }
     if n == 0 {
-        return (
+        return Err((
             lang.t(
-                "证据账本为空：0 条（尚无证据，链无从复核）",
-                "evidence ledger is empty: 0 records (no evidence yet)",
+                "证据账本为空：0 条（尚无证据，链无从复核，不算通过）",
+                "evidence ledger is empty: 0 records (no evidence to verify; not a pass)",
             )
             .to_string(),
-            0,
-        );
+            1,
+        ));
     }
-    (
-        format!(
-            "{}: {} {}",
-            lang.t("证据链完整", "evidence chain intact"),
-            n,
-            lang.t("条", "records")
+    Ok((n, prev))
+}
+
+pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
+    // 先查类型再打开：FIFO//dev/zero 直接读会挂死，/dev/null 读出空账本。
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => {
+            return (
+                format!(
+                    "{}: {}",
+                    lang.t(
+                        "证据账本非普通文件，拒绝复核",
+                        "evidence ledger is not a regular file; refusing to verify"
+                    ),
+                    path
+                ),
+                2,
+            );
+        }
+        Ok(_) => {}
+        Err(_) => {
+            return (
+                lang.t("证据账本读不了", "cannot read evidence ledger")
+                    .to_string(),
+                2,
+            );
+        }
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (
+            lang.t("证据账本读不了", "cannot read evidence ledger")
+                .to_string(),
+            2,
+        );
+    };
+    match verify_text(&text, lang) {
+        Ok((n, _)) => (
+            format!(
+                "{}: {} {}",
+                lang.t("证据链完整", "evidence chain intact"),
+                n,
+                lang.t("条", "records")
+            ),
+            0,
         ),
-        0,
-    )
+        Err(e) => e,
+    }
+}
+
+/// 账本路径与被审文件是否同一文件（canonicalize 比较；unix 再比
+/// dev+ino 抓硬链接；账本尚不存在时比绝对路径）。
+fn same_file(ledger: &Path, file: &str) -> bool {
+    let f = Path::new(file);
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(ledger), std::fs::canonicalize(f)) {
+        if a == b {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(ledger), std::fs::metadata(f)) {
+            if a.dev() == b.dev() && a.ino() == b.ino() {
+                return true;
+            }
+        }
+    }
+    match (std::path::absolute(ledger), std::path::absolute(f)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// 追加前预检（跑工具之前）：非普通文件、账本=被审文件、strict 空账本、
+/// 已有账本断链，一律拒绝且不跑检查。返回 Some((说明, 退出码)) = 拒绝。
+/// 锁内还会再复核一次（append_evidence），预检只是早失败、防改被审文件。
+fn ledger_precheck(
+    path: &str,
+    files: &[String],
+    policy: Policy,
+    lang: Lang,
+) -> Option<(String, i32)> {
+    for f in files {
+        if same_file(Path::new(path), f) {
+            return Some((
+                format!(
+                    "{}: {}",
+                    lang.t(
+                        "证据账本与被审文件是同一文件，拒绝（检查后改被审文件等于毁证）",
+                        "evidence ledger is the same file as an audited file; refusing"
+                    ),
+                    path
+                ),
+                2,
+            ));
+        }
+    }
+    if std::fs::symlink_metadata(path).is_err() {
+        return None; // 不存在 = 新链，追加时创建
+    }
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => {
+            return Some((
+                format!(
+                    "{}: {}",
+                    lang.t(
+                        "证据账本读不了，拒绝追加，门禁不通过",
+                        "cannot read evidence ledger; refusing to append, gate fails"
+                    ),
+                    path
+                ),
+                3,
+            ));
+        }
+    };
+    if !meta.is_file() {
+        return Some((
+            format!(
+                "{}: {}",
+                lang.t(
+                    "证据账本非普通文件，拒绝追加（/dev/null/FIFO/目录都不能当账本）",
+                    "evidence ledger is not a regular file; refusing to append"
+                ),
+                path
+            ),
+            2,
+        ));
+    }
+    if meta.len() == 0 {
+        // 已存在但为空：可能是被清空/截断的旧账本。strict 不得静默起
+        // 新链冒充连续证据；只有账本文件不存在才是新链。
+        if policy == Policy::Strict {
+            return Some((
+                format!(
+                    "{}: {}",
+                    lang.t(
+                        "证据账本已存在但为空，strict 拒绝在此起新链（可能被清空/截断；确认无误请删掉空文件再跑）",
+                        "evidence ledger exists but is empty; strict refuses to start a new chain on it (it may have been cleared/truncated; delete the empty file to start fresh)"
+                    ),
+                    path
+                ),
+                1,
+            ));
+        }
+        return None;
+    }
+    let (msg, vcode) = verify_evidence(path, lang);
+    if vcode != 0 {
+        return Some((
+            format!(
+                "{}: {}（{}）",
+                lang.t(
+                    "已有证据账本不可信，拒绝追加，门禁不通过",
+                    "existing evidence ledger is not trustworthy; refusing to append, gate fails"
+                ),
+                msg,
+                path
+            ),
+            1,
+        ));
+    }
+    None
+}
+
+/// 锁内追加：排他文件锁覆盖「读全本复核 → 取 head 作 prev → 算哈希 →
+/// 整行一次写完 → sync」临界区。并发进程串行进锁，不会同 prev、不会
+/// 粘行。锁拿不到（超时/出错）就报错退出，绝不无锁硬写。
+fn append_evidence(
+    path: &str,
+    body: &str,
+    policy: Policy,
+    lang: Lang,
+) -> Result<(), (String, i32)> {
+    let fail = |zh: &str, en: &str, code: i32| (lang.t(zh, en).to_string(), code);
+    let existed = std::fs::symlink_metadata(path).is_ok();
+    if existed {
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => {
+                return Err(fail(
+                    "证据账本非普通文件，拒绝追加（/dev/null/FIFO/目录都不能当账本）",
+                    "evidence ledger is not a regular file; refusing to append",
+                    2,
+                ));
+            }
+            Err(_) => {
+                return Err(fail(
+                    "证据账本读不了，拒绝追加，门禁不通过",
+                    "cannot read evidence ledger; refusing to append, gate fails",
+                    3,
+                ));
+            }
+        }
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)
+        .map_err(|_| {
+            fail(
+                "证据账本写不进去，门禁不通过",
+                "cannot append evidence ledger; gate fails",
+                3,
+            )
+        })?;
+    if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err(fail(
+            "证据账本非普通文件，拒绝追加（/dev/null/FIFO/目录都不能当账本）",
+            "evidence ledger is not a regular file; refusing to append",
+            2,
+        ));
+    }
+    // 排他锁：try_lock 轮询带超时（File::lock 无超时，挂死的持锁进程
+    // 不能让审计无限等；超时明确报错，不无锁写）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match f.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(fail(
+                        "证据账本锁等待超时（30 秒），未追加，门禁不通过",
+                        "timed out waiting for the evidence ledger lock (30s); nothing appended, gate fails",
+                        3,
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => {
+                return Err(fail(
+                    "证据账本加锁失败，未追加，门禁不通过",
+                    "cannot lock evidence ledger; nothing appended, gate fails",
+                    3,
+                ));
+            }
+        }
+    }
+    let result = (|| -> Result<(), (String, i32)> {
+        f.seek(SeekFrom::Start(0)).map_err(|_| {
+            fail(
+                "证据账本读不了，拒绝追加，门禁不通过",
+                "cannot read evidence ledger; refusing to append, gate fails",
+                3,
+            )
+        })?;
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes).map_err(|_| {
+            fail(
+                "证据账本读不了，拒绝追加，门禁不通过",
+                "cannot read evidence ledger; refusing to append, gate fails",
+                3,
+            )
+        })?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            fail(
+                "已有证据账本不可信，拒绝追加，门禁不通过",
+                "existing evidence ledger is not trustworthy; refusing to append, gate fails",
+                1,
+            )
+        })?;
+        let prev = if text.is_empty() {
+            if existed && policy == Policy::Strict {
+                return Err(fail(
+                    "证据账本已存在但为空，strict 拒绝在此起新链（可能被清空/截断；确认无误请删掉空文件再跑）",
+                    "evidence ledger exists but is empty; strict refuses to start a new chain on it (it may have been cleared/truncated; delete the empty file to start fresh)",
+                    1,
+                ));
+            }
+            "0".repeat(64)
+        } else {
+            // 锁内复核全本：预检之后被并发改坏/截断的账本在这里拦下。
+            match verify_text(&text, lang) {
+                Ok((_, head)) => head,
+                Err((msg, _)) => {
+                    return Err((
+                        format!(
+                            "{}: {}（{}）",
+                            lang.t(
+                                "已有证据账本不可信，拒绝追加，门禁不通过",
+                                "existing evidence ledger is not trustworthy; refusing to append, gate fails"
+                            ),
+                            msg,
+                            path
+                        ),
+                        1,
+                    ));
+                }
+            }
+        };
+        let (line, _) = evidence_line(&prev, body);
+        // 已有账本末尾可能没有换行：补分隔符与新记录同一次 write_all，
+        // 不粘行、不留半行窗口给并发读者。
+        let mut out = String::new();
+        if !text.is_empty() && !text.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&line);
+        out.push('\n');
+        f.write_all(out.as_bytes()).map_err(|_| {
+            fail(
+                "证据账本写不进去，门禁不通过",
+                "cannot append evidence ledger; gate fails",
+                3,
+            )
+        })?;
+        f.sync_all().map_err(|_| {
+            fail(
+                "证据账本写不进去，门禁不通过",
+                "cannot append evidence ledger; gate fails",
+                3,
+            )
+        })?;
+        Ok(())
+    })();
+    let _ = f.unlock();
+    result
 }
 
 // ---------------------------------------------------------------- 入口
@@ -403,48 +810,35 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
             2,
         );
     }
-    // 追加前先复核已有账本：链已断/格式坏/读不了就拒绝追加、门禁不通过，
-    // 绝不把新证据接到不可信的链上还报通过。账本不存在或为空按新链处理。
+    // 追加前预检（非普通文件/账本=被审文件/strict 空账本/已有断链）：
+    // 拒绝时不跑检查、不写账本。锁内还会再复核一次。
     if let Some(path) = &evidence {
-        let p = Path::new(path);
-        if p.exists() {
-            match std::fs::metadata(p) {
-                Ok(m) if m.len() == 0 => {}
-                Ok(_) => {
-                    let (msg, vcode) = verify_evidence(path, lang);
-                    if vcode != 0 {
-                        return (
-                            format!(
-                                "{}: {}（{}）",
-                                lang.t(
-                                    "已有证据账本不可信，拒绝追加，门禁不通过",
-                                    "existing evidence ledger is not trustworthy; refusing to append, gate fails"
-                                ),
-                                msg,
-                                path
-                            ),
-                            1,
-                        );
-                    }
-                }
-                Err(_) => {
-                    return (
-                        format!(
-                            "{}: {}",
-                            lang.t(
-                                "证据账本读不了，拒绝追加，门禁不通过",
-                                "cannot read evidence ledger; refusing to append, gate fails"
-                            ),
-                            path
-                        ),
-                        3,
-                    );
-                }
-            }
+        if let Some(err) = ledger_precheck(path, &files, policy, lang) {
+            return err;
         }
     }
     let mut entries = Vec::new();
     for file in &files {
+        if std::fs::metadata(file)
+            .map(|m| !m.is_file())
+            .unwrap_or(false)
+        {
+            entries.push(Entry {
+                file: file.clone(),
+                tool: None,
+                status: "error",
+                exit: None,
+                file_sha256: None,
+                output_sha256: None,
+                detail: lang
+                    .t(
+                        "非普通文件，未检查（FIFO/设备/目录不读）",
+                        "not a regular file, not checked (FIFO/device/directory)",
+                    )
+                    .to_string(),
+            });
+            continue;
+        }
         let file_sha256 = sha256_file(Path::new(file));
         match dispatch(file) {
             None => entries.push(Entry {
@@ -524,39 +918,8 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
     }
     body.push_str("]}");
     if let Some(path) = &evidence {
-        let prev = last_hash(Path::new(path));
-        let (line, _) = evidence_line(&prev, &body);
-        // 已有账本末尾可能没有换行（编辑器/拷贝产出的合法 JSONL）：
-        // 直接 writeln 会把新记录粘到上一行、把账本写坏还报通过。
-        // 同一次打开里先看最后一字节，缺换行就先补一个再追加。
-        let appended = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(path)
-            .and_then(|mut f| {
-                use std::io::{Seek, SeekFrom};
-                let len = f.metadata()?.len();
-                let need_sep = len > 0 && {
-                    f.seek(SeekFrom::End(-1))?;
-                    let mut b = [0u8; 1];
-                    f.read_exact(&mut b)?;
-                    b[0] != b'\n'
-                };
-                if need_sep {
-                    writeln!(f)?;
-                }
-                writeln!(f, "{}", line)
-            });
-        if appended.is_err() {
-            return (
-                lang.t(
-                    "证据账本写不进去，门禁不通过",
-                    "cannot append evidence ledger; gate fails",
-                )
-                .to_string(),
-                3,
-            );
+        if let Err(err) = append_evidence(path, &body, policy, lang) {
+            return err;
         }
     }
     if json {
@@ -696,9 +1059,23 @@ mod tests {
         let ledger = dir.join("e.jsonl");
         std::fs::write(&ledger, "").unwrap();
         let (out, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
-        assert_eq!(code, 0);
+        assert_eq!(code, 1); // 空账本 verify 非零（issue #4）
         assert!(out.contains("为空"));
-        // 空账本可正常起新链
+        // strict 不得在已存在空账本上起新链，且不写入
+        let (out, code) = execute(
+            &[
+                "--policy".into(),
+                "strict".into(),
+                "--evidence".into(),
+                ledger.display().to_string(),
+                "x.rar".into(),
+            ],
+            Lang::Zh,
+        );
+        assert_eq!(code, 1);
+        assert!(out.contains("空"));
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), "");
+        // 非 strict 空账本可正常起新链
         let (_, code) = execute(
             &[
                 "--policy".into(),

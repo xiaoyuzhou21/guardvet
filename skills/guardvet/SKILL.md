@@ -5,7 +5,7 @@ license: MIT
 compatibility: "需要 guardvet 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，guardvet 本身不内嵌检查逻辑。Requires the guardvet binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.5.5"
+  version: "0.5.6"
   homepage: "https://github.com/xiaoyuzhou21/guardvet"
 ---
 
@@ -76,7 +76,7 @@ guardvet doctor --json   # 机器读清单（manifest/1）
 | 生成微缩岛屿 | `guardvet make diorama --seed N` | dioramafit | 产物 GLB/预览/清单路径在输出里 |
 | GPX 生成竖屏海报 | `guardvet make poster <文件.gpx>` | routeposter | 1080×1920 动画 SVG，产物路径在输出里 |
 | 照片元数据/批量图片处理 | `guardvet image meta\|batch` | metamop / dragpic-studio（网页工具） | 无 CLI，只给获取地址；本地处理不上传，不要假装在终端跑过 |
-| 一批文件统一体检+留证据 | `guardvet audit [--policy strict\|standard\|report-only] [--evidence <账本>] <文件...>`，复核 `guardvet audit --verify-evidence <账本>` | guardvet 自有编排（分发给 unpackvet/sendvet/svgvet/mojivet） | missing/skipped 不算通过；strict 必须带证据；账本已断链时拒绝追加、非 0，不要绕过 |
+| 一批文件统一体检+留证据 | `guardvet audit [--policy strict\|standard\|report-only] [--evidence <账本>] <文件...>`，复核 `guardvet audit --verify-evidence <账本>` | guardvet 自有编排（分发给 unpackvet/sendvet/svgvet/mojivet） | missing/skipped 不算通过；strict 必须带证据；账本已断链/为空（strict）/非普通文件/与被审文件相同时拒绝追加、非 0，不要绕过；空账本复核非 0；哈希链不防截断/整本替换，head 需外部锚定 |
 | 查全部工具装没装 | `guardvet doctor [--json]` | — | 0 全就绪 · 1 有缺失（附安装命令） |
 | 给 agent 一个 MCP 服务器 | `guardvet mcp` | — | stdio，15 个工具聚合，见下节与 `docs/mcp.md` |
 
