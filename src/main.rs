@@ -857,7 +857,9 @@ pub(crate) fn json_escape(s: &str) -> String {
 enum Json {
     Null,
     Bool(bool),
-    Num(f64),
+    /// 数字存原始词素：大整数/高精度小数逐字保留，不经 f64 改写
+    /// （MCP id 回显与 install 合并用户配置都靠这个保真）。
+    Num(String),
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
@@ -881,13 +883,7 @@ impl Json {
         match self {
             Json::Null => "null".to_string(),
             Json::Bool(b) => b.to_string(),
-            Json::Num(n) => {
-                if n.fract() == 0.0 && n.abs() < 9e15 {
-                    format!("{}", *n as i64)
-                } else {
-                    format!("{}", n)
-                }
-            }
+            Json::Num(n) => n.clone(),
             Json::Str(s) => format!("\"{}\"", json_escape(s)),
             Json::Arr(items) => format!(
                 "[{}]",
@@ -909,6 +905,9 @@ struct Parser<'a> {
     b: &'a [u8],
     i: usize,
     depth: usize,
+    /// 配置合并专用：任一层级重复键即拒绝（主流解析器 last-wins，
+    /// 只改第一个键会假成功）。MCP 请求不走这条，信封层单独查。
+    strict_duplicates: bool,
 }
 
 /// JSON 嵌套深度上限：MCP 请求与 agent 配置都经此解析，深嵌套输入
@@ -945,6 +944,9 @@ impl<'a> Parser<'a> {
                         _ => break None,
                     };
                     if self.peek() != Some(b':') {
+                        break None;
+                    }
+                    if self.strict_duplicates && pairs.iter().any(|(k, _)| *k == key) {
                         break None;
                     }
                     self.i += 1;
@@ -1002,22 +1004,51 @@ impl<'a> Parser<'a> {
         }
     }
     fn number(&mut self) -> Option<Json> {
+        // 严格 JSON 数字文法 -?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?：
+        // 01/+2/.5/1. 都不是合法 JSON，接受了就是把坏配置当好配置改写。
+        // 存原始词素逐字回写；仍验 f64 有限性，1e999 溢出 inf 拒绝。
         let start = self.i;
-        while self.i < self.b.len()
-            && matches!(
-                self.b[self.i],
-                b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'
-            )
-        {
-            self.i += 1;
+        let b = self.b;
+        let mut i = self.i;
+        if b.get(i) == Some(&b'-') {
+            i += 1;
         }
-        std::str::from_utf8(&self.b[start..self.i])
-            .ok()?
-            .parse::<f64>()
+        match b.get(i) {
+            Some(b'0') => i += 1,
+            Some(b'1'..=b'9') => {
+                while matches!(b.get(i), Some(b'0'..=b'9')) {
+                    i += 1;
+                }
+            }
+            _ => return None,
+        }
+        if b.get(i) == Some(&b'.') {
+            i += 1;
+            if !matches!(b.get(i), Some(b'0'..=b'9')) {
+                return None;
+            }
+            while matches!(b.get(i), Some(b'0'..=b'9')) {
+                i += 1;
+            }
+        }
+        if matches!(b.get(i), Some(b'e' | b'E')) {
+            i += 1;
+            if matches!(b.get(i), Some(b'+' | b'-')) {
+                i += 1;
+            }
+            if !matches!(b.get(i), Some(b'0'..=b'9')) {
+                return None;
+            }
+            while matches!(b.get(i), Some(b'0'..=b'9')) {
+                i += 1;
+            }
+        }
+        self.i = i;
+        let lit = std::str::from_utf8(&b[start..i]).ok()?;
+        lit.parse::<f64>()
             .ok()
-            // 1e999 之类溢出成 inf：dump 回去会写出非法 JSON，拒绝
             .filter(|n: &f64| n.is_finite())
-            .map(Json::Num)
+            .map(|_| Json::Num(lit.to_string()))
     }
     fn string(&mut self) -> Option<String> {
         if self.b.get(self.i) != Some(&b'"') {
@@ -1046,25 +1077,33 @@ impl<'a> Parser<'a> {
                             let hex = std::str::from_utf8(self.b.get(self.i..self.i + 4)?).ok()?;
                             let mut cp = u32::from_str_radix(hex, 16).ok()?;
                             self.i += 4;
-                            // 代理对
-                            if (0xD800..0xDC00).contains(&cp)
-                                && self.b.get(self.i..self.i + 2) == Some(b"\\u".as_slice())
-                            {
+                            // 孤代理不是合法 JSON 字符串：此前静默替换成
+                            // U+FFFD 后还报成功，等于改写用户数据。严格拒绝。
+                            if (0xD800..0xDC00).contains(&cp) {
+                                if self.b.get(self.i..self.i + 2) != Some(b"\\u".as_slice()) {
+                                    return None;
+                                }
                                 let hex2 = std::str::from_utf8(self.b.get(self.i + 2..self.i + 6)?)
                                     .ok()?;
-                                if let Ok(lo) = u32::from_str_radix(hex2, 16) {
-                                    if (0xDC00..0xE000).contains(&lo) {
-                                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                                        self.i += 6;
-                                    }
+                                let lo = u32::from_str_radix(hex2, 16).ok()?;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return None;
                                 }
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                                self.i += 6;
+                            } else if (0xDC00..0xE000).contains(&cp) {
+                                return None;
                             }
-                            out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                            out.push(char::from_u32(cp)?);
                         }
                         _ => return None,
                     }
                 }
                 _ => {
+                    // 未转义控制字符不是合法 JSON
+                    if c < 0x20 {
+                        return None;
+                    }
                     // UTF-8 多字节：把整个字符收进来
                     let start = self.i - 1;
                     let mut end = self.i;
@@ -1080,10 +1119,20 @@ impl<'a> Parser<'a> {
 }
 
 fn parse_json(s: &str) -> Option<Json> {
+    parse_json_mode(s, false)
+}
+
+/// 配置文件专用：重复键一律拒绝（见 Parser::strict_duplicates）。
+fn parse_json_strict(s: &str) -> Option<Json> {
+    parse_json_mode(s, true)
+}
+
+fn parse_json_mode(s: &str, strict_duplicates: bool) -> Option<Json> {
     let mut p = Parser {
         b: s.as_bytes(),
         i: 0,
         depth: 0,
+        strict_duplicates,
     };
     let v = p.value()?;
     p.ws();
@@ -1499,6 +1548,213 @@ fn read_request_line<R: BufRead>(reader: &mut R) -> Option<RequestLine> {
     }
 }
 
+/// params 白名单校验：未知/重复键、类型不对一律 -32602 不执行。
+/// 此前 params 层拼错键（如 argument）被静默忽略照常执行，与
+/// arguments 层的严格规矩不一致。_meta 是 MCP 正常客户端会带的
+/// 字段（progressToken 等），必须放行；其内部键不设白名单。
+fn mcp_validate_params(method: &str, params: Option<&Json>) -> Result<(), String> {
+    let allowed: &[&str] = match method {
+        "initialize" => &["protocolVersion", "capabilities", "clientInfo", "_meta"],
+        "ping" => &["_meta"],
+        "tools/list" => &["cursor", "_meta"],
+        "tools/call" => &["name", "arguments", "_meta"],
+        _ => return Ok(()),
+    };
+    let pairs = match params {
+        None | Some(Json::Null) => {
+            if method == "tools/call" {
+                return Err("tools/call 缺少 params.name / missing params.name".to_string());
+            }
+            return Ok(());
+        }
+        Some(Json::Obj(pairs)) => pairs,
+        Some(_) => return Err("params 必须是对象 / params must be an object".to_string()),
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    for (k, v) in pairs {
+        if !allowed.contains(&k.as_str()) || seen.contains(&k.as_str()) {
+            return Err(format!(
+                "未知或重复的 params 键 `{}` / unknown or duplicate params key `{}`",
+                k, k
+            ));
+        }
+        seen.push(k.as_str());
+        if k == "_meta" && !matches!(v, Json::Obj(_)) {
+            return Err("_meta 必须是对象 / _meta must be an object".to_string());
+        }
+    }
+    let get = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    match method {
+        "initialize" => {
+            if let Some(v) = get("protocolVersion") {
+                if v.as_str().is_none() {
+                    return Err(
+                        "protocolVersion 必须是字符串 / protocolVersion must be a string"
+                            .to_string(),
+                    );
+                }
+            }
+            for key in ["capabilities", "clientInfo"] {
+                if let Some(v) = get(key) {
+                    if !matches!(v, Json::Obj(_)) {
+                        return Err(format!("{} 必须是对象 / {} must be an object", key, key));
+                    }
+                }
+            }
+        }
+        "tools/list" => {
+            // 本服务器一次返回全部工具、从不发 nextCursor：任何非空
+            // cursor 都是过期/伪造的，报错而不是假装第一页。
+            if let Some(v) = get("cursor") {
+                if !matches!(v, Json::Null) {
+                    return Err(
+                        "不支持分页 cursor（工具一次返回全部）/ pagination cursor not supported"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        "tools/call" => match get("name") {
+            Some(Json::Str(n)) if !n.is_empty() => {}
+            _ => {
+                return Err(
+                    "params.name 必须是非空字符串 / params.name must be a non-empty string"
+                        .to_string(),
+                )
+            }
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
+/// 处理一条 MCP 请求，返回要写回的一行（通知返回 None）。
+/// 信封严格化：顶层非对象/重复键/id 类型不对/缺 jsonrpc 都回
+/// -32600 且不执行；无 id 是通知——永不执行、永不回复（此前无 id
+/// 的 tools/call 会真跑工具并回 id:null，副作用可被通知触发）。
+fn mcp_handle(req: &Json, lang: Lang) -> Option<String> {
+    let pairs = match req {
+        Json::Obj(pairs) => pairs,
+        _ => {
+            return Some(rpc_error(
+                &Json::Null,
+                -32600,
+                "invalid request: top level must be an object / 顶层必须是对象",
+            ))
+        }
+    };
+    // 顶层重复键：id 重复时不知道回哪个，回 null；其余回合法 id。
+    let valid_id = |v: &Json| matches!(v, Json::Str(_) | Json::Num(_));
+    let mut seen: Vec<&str> = Vec::new();
+    for (k, _) in pairs {
+        if seen.contains(&k.as_str()) {
+            let id = if k == "id" {
+                Json::Null
+            } else {
+                req.get("id")
+                    .filter(|v| valid_id(v))
+                    .cloned()
+                    .unwrap_or(Json::Null)
+            };
+            return Some(rpc_error(
+                &id,
+                -32600,
+                &format!("invalid request: duplicate key `{}` / 重复键 `{}`", k, k),
+            ));
+        }
+        seen.push(k.as_str());
+    }
+    let id_opt = req.get("id");
+    if let Some(id) = id_opt {
+        if !valid_id(id) {
+            return Some(rpc_error(
+                &Json::Null,
+                -32600,
+                "invalid request: id must be a string or number / id 必须是字符串或数字",
+            ));
+        }
+    }
+    let method = match req.get("method").and_then(|m| m.as_str()) {
+        Some(m) if !m.is_empty() => m,
+        _ => {
+            return Some(rpc_error(
+                id_opt.cloned().as_ref().unwrap_or(&Json::Null),
+                -32600,
+                "invalid request: method must be a non-empty string / method 必须是非空字符串",
+            ))
+        }
+    };
+    // 无 id = 通知：不执行、不回复，无论方法是什么。
+    let id = id_opt?.clone();
+    if req.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
+        return Some(rpc_error(
+            &id,
+            -32600,
+            "invalid request: jsonrpc must be \"2.0\" / jsonrpc 必须是 \"2.0\"",
+        ));
+    }
+    if method.starts_with("notifications/") {
+        return Some(rpc_error(&id, -32601, "method not found"));
+    }
+    if let Err(msg) = mcp_validate_params(method, req.get("params")) {
+        return Some(rpc_error(&id, -32602, &msg));
+    }
+    match method {
+        "initialize" => {
+            // 协议版本协商：只回自己真支持的版本，客户端报未知/未来
+            // 版本时回最新支持版，不原样回显假装支持。
+            const MCP_VERSIONS: [&str; 4] =
+                ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+            let asked = req
+                .get("params")
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let proto = if MCP_VERSIONS.contains(&asked) {
+                asked
+            } else {
+                MCP_VERSIONS[0]
+            };
+            Some(rpc_result(
+                &id,
+                &format!(
+                    "{{\"protocolVersion\":\"{}\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"guardvet\",\"version\":\"{}\"}}}}",
+                    json_escape(proto),
+                    VERSION
+                ),
+            ))
+        }
+        "ping" => Some(rpc_result(&id, "{}")),
+        "tools/list" => Some(rpc_result(&id, &mcp_tools_list(lang))),
+        "tools/call" => {
+            let params = req.get("params");
+            let name = params
+                .and_then(|p| p.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            // 未知工具是协议层参数错误 -32602，不是工具执行失败；
+            // 工具真跑了但失败（未装/退出码非零）仍是 isError。
+            if !MCP_TOOLS.iter().any(|t| t.name == name) {
+                return Some(rpc_error(
+                    &id,
+                    -32602,
+                    &format!("未知工具 `{}` / unknown tool `{}`", name, name),
+                ));
+            }
+            let (text, is_error) = mcp_call(name, params, lang);
+            Some(rpc_result(
+                &id,
+                &format!(
+                    "{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}],\"isError\":{}}}",
+                    json_escape(&text),
+                    is_error
+                ),
+            ))
+        }
+        _ => Some(rpc_error(&id, -32601, "method not found")),
+    }
+}
+
 /// MCP stdio 服务器：逐行 JSON-RPC。聚合全部子命令为工具。
 fn mcp_server(lang: Lang) -> i32 {
     let stdin = io::stdin();
@@ -1526,61 +1782,7 @@ fn mcp_server(lang: Lang) -> i32 {
             let _ = out.flush();
             continue;
         };
-        let id = req.get("id").cloned().unwrap_or(Json::Null);
-        let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let response: Option<String> = match method {
-            "initialize" => {
-                // 协议版本协商：只回自己真支持的版本（与 sendvet 同表），
-                // 客户端报未知/未来版本时回最新支持版，不原样回显假装支持。
-                const MCP_VERSIONS: [&str; 4] =
-                    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-                let asked = req
-                    .get("params")
-                    .and_then(|p| p.get("protocolVersion"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let proto = if MCP_VERSIONS.contains(&asked) {
-                    asked
-                } else {
-                    MCP_VERSIONS[0]
-                };
-                Some(rpc_result(
-                    &id,
-                    &format!(
-                        "{{\"protocolVersion\":\"{}\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"guardvet\",\"version\":\"{}\"}}}}",
-                        json_escape(proto),
-                        VERSION
-                    ),
-                ))
-            }
-            "ping" => Some(rpc_result(&id, "{}")),
-            "tools/list" => Some(rpc_result(&id, &mcp_tools_list(lang))),
-            "tools/call" => {
-                let params = req.get("params");
-                let name = params
-                    .and_then(|p| p.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let (text, is_error) = mcp_call(name, params, lang);
-                Some(rpc_result(
-                    &id,
-                    &format!(
-                        "{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}],\"isError\":{}}}",
-                        json_escape(&text),
-                        is_error
-                    ),
-                ))
-            }
-            m if m.starts_with("notifications/") => None,
-            _ => {
-                if req.get("id").is_some() {
-                    Some(rpc_error(&id, -32601, "method not found"))
-                } else {
-                    None
-                }
-            }
-        };
-        if let Some(r) = response {
+        if let Some(r) = mcp_handle(&req, lang) {
             let _ = writeln!(out, "{}", r);
             let _ = out.flush();
         }
@@ -1730,7 +1932,7 @@ fn merge_mcp_json(existing: &str) -> Result<String, String> {
     let mut root = if existing.trim().is_empty() {
         Json::Obj(Vec::new())
     } else {
-        match parse_json(existing) {
+        match parse_json_strict(existing) {
             Some(j @ Json::Obj(_)) => j,
             _ => return Err("not-json-object".to_string()),
         }
@@ -1758,7 +1960,7 @@ fn merge_mcp_json(existing: &str) -> Result<String, String> {
 }
 
 fn remove_mcp_json(existing: &str) -> Result<Option<String>, String> {
-    let mut root = match parse_json(existing) {
+    let mut root = match parse_json_strict(existing) {
         Some(j @ Json::Obj(_)) => j,
         _ => return Err("not-json-object".to_string()),
     };
@@ -1968,12 +2170,12 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                     "{}",
                     lang.t(
                         &format!(
-                            "{} 的 MCP 配置 {} 不是合法 JSON 对象，拒绝覆盖。请先修好它再重试（guardvet 没动任何文件）。",
+                            "{} 的 MCP 配置 {} 不是合法 JSON 对象（或含重复键），拒绝覆盖。请先修好它再重试（guardvet 没动任何文件）。",
                             a.name,
                             mcp_path.display()
                         ),
                         &format!(
-                            "{}'s MCP config {} is not a valid JSON object; refusing to overwrite. Fix it first (guardvet changed nothing).",
+                            "{}'s MCP config {} is not a valid JSON object (or has duplicate keys); refusing to overwrite. Fix it first (guardvet changed nothing).",
                             a.name,
                             mcp_path.display()
                         )
@@ -2167,8 +2369,8 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                             eprintln!(
                                 "{}",
                                 lang.t(
-                                    "MCP 配置不是合法 JSON，未动任何文件。",
-                                    "MCP config is not valid JSON; nothing was changed."
+                                    "MCP 配置不是合法 JSON（或含重复键），未动任何文件。",
+                                    "MCP config is not valid JSON (or has duplicate keys); nothing was changed."
                                 )
                             );
                             return 1;
@@ -2732,7 +2934,7 @@ mod tests {
     #[test]
     fn json_parse_and_dump() {
         let j = parse_json(r#"{"a":1,"b":[true,null,"x\n中文"],"c":{"d":-2.5}}"#).unwrap();
-        assert_eq!(j.get("a"), Some(&Json::Num(1.0)));
+        assert_eq!(j.get("a"), Some(&Json::Num("1".to_string())));
         assert_eq!(
             j.get("b"),
             Some(&Json::Arr(vec![
@@ -2748,6 +2950,24 @@ mod tests {
         assert!(parse_json("").is_none());
         let j = parse_json(r#""\ud83d\ude00""#).unwrap();
         assert_eq!(j, Json::Str("😀".to_string()));
+        // 数字原始词素逐字保留：大整数/高精度小数不经 f64 改写
+        for lit in [
+            "9007199254740993",
+            "0.12345678901234567890123456789",
+            "1.0",
+            "-0",
+            "1E+09",
+        ] {
+            assert_eq!(parse_json(lit).unwrap().dump(), lit);
+        }
+        // 非法数字/孤代理/未转义控制字符不是合法 JSON，严格拒绝
+        for bad in ["01", "-01", "+2", ".5", "1.", "1e", "1e+", "-"] {
+            assert!(parse_json(bad).is_none(), "bad number {}", bad);
+        }
+        assert!(parse_json(r#""\ud800""#).is_none());
+        assert!(parse_json(r#""\udc00""#).is_none());
+        assert!(parse_json(r#""\ud800\u0041""#).is_none());
+        assert!(parse_json("\"a\nb\"").is_none());
     }
 
     #[test]
@@ -2804,6 +3024,24 @@ mod tests {
         assert!(j2.get("mcpServers").unwrap().get("guardvet").is_none());
         assert!(j2.get("mcpServers").unwrap().get("other").is_some());
         assert!(parse_json(&fresh).unwrap().get("mcpServers").is_some());
+        // 重复键拒绝（主流解析器 last-wins，只改第一个会假成功）：
+        // 根级/mcpServers 内/无关嵌套/转义等价键都算
+        for dup in [
+            r#"{"mcpServers":{},"mcpServers":{"other":{}}}"#,
+            r#"{"mcpServers":{"guardvet":{},"guardvet":{}}}"#,
+            r#"{"x":{"a":1,"a":2}}"#,
+            "{\"a\":1,\"\\u0061\":2}",
+        ] {
+            assert!(merge_mcp_json(dup).is_err(), "dup {}", dup);
+            assert!(remove_mcp_json(dup).is_err(), "dup {}", dup);
+        }
+        // 用户配置里的大数字逐字保留，合并/卸载都不改写
+        let big = r#"{"limit":9007199254740993,"ratio":0.123456789012345678}"#;
+        let merged = merge_mcp_json(big).unwrap();
+        assert!(merged.contains("9007199254740993"), "{}", merged);
+        assert!(merged.contains("0.123456789012345678"), "{}", merged);
+        let removed = remove_mcp_json(&merged).unwrap().unwrap();
+        assert!(removed.contains("9007199254740993"), "{}", removed);
     }
 
     #[test]

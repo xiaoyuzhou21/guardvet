@@ -118,12 +118,17 @@ JSON above. Verify in Cursor's MCP settings (guardvet connected,
 
 check 类传 `file` 路径（可再用 `args` 追加参数）；其余传 `args`
 数组原样转发。未知/重复参数键直接报错不执行（拼错参数名不会被
-静默忽略）。返回文本末尾有 `[exit N]`；`isError=true` 先读
+静默忽略）；`params` 层未知/重复键同样回 `-32602` 不执行
+（`_meta` 放行），无 `id` 的通知永不执行、永不回复，未知工具
+回 `-32602`。返回文本末尾有 `[exit N]`；`isError=true` 先读
 文本——真发现和工具未装都会是 error，靠文本区分。
 
 Check tools take a `file` path (plus optional `args`); the rest take
 an `args` array passed through verbatim. Unknown or duplicate
-argument keys are rejected without running anything. Replies end with
+argument keys are rejected without running anything; the same holds
+for unknown/duplicate `params` keys (`-32602`, `_meta` allowed),
+notifications without an `id` are never executed or answered, and
+unknown tools return `-32602`. Replies end with
 `[exit N]`; on `isError=true` read the text — findings and missing
 tools both surface as errors.
 

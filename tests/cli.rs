@@ -836,3 +836,125 @@ fn uninstall_respects_dry_run_and_only_flags() {
     let (code, _, _) = run_home(&["uninstall", "--list", "claude"]);
     assert_eq!(code, 2);
 }
+
+/// MCP 信封严格化（#3）：无 id 通知永不执行/不回复、params 未知键
+/// 报错不执行、id 逐字回显、未知工具 -32602、坏信封 -32600。
+/// 此前无 id 的 tools/call 会真跑工具并回 id:null。
+#[cfg(unix)]
+#[test]
+fn mcp_envelope_strict_and_notifications_never_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-mcp-envelope");
+    let marker = dir.join("ran.marker");
+    let fake = dir.join("svgvet");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\ntouch \"{}\"\necho fake-svgvet\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-mcp-envelope");
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for line in [
+            // 无 id 的 tools/call：通知，不执行不回复
+            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"check_svg","arguments":{"file":"a.svg"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            // 大整数 id 逐字回显（此前经 f64 变 ...992）
+            r#"{"jsonrpc":"2.0","id":9007199254740993,"method":"ping"}"#,
+            // params 拼错键：-32602 不执行
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check_svg","argument":{"file":"a.svg"}}}"#,
+            // 未知工具：协议错误 -32602，不是 isError 结果
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope","arguments":{}}}"#,
+            // 坏信封：缺 jsonrpc / id 类型不对 / 顶层非对象 / 重复 id
+            r#"{"id":4,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+            r#"42"#,
+            r#"{"jsonrpc":"2.0","id":5,"id":6,"method":"ping"}"#,
+            // tools/list 伪造 cursor 不假装第一页；_meta 正常放行
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"cursor":"abc"}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"ping","params":{"_meta":{"progressToken":"t"}}}"#,
+            // 带 id 的 notifications/* 不再让客户端干等
+            r#"{"jsonrpc":"2.0","id":9,"method":"notifications/initialized"}"#,
+            // 哨兵：证明服务器还活着且前面无多余回复
+            r#"{"jsonrpc":"2.0","id":99,"method":"ping"}"#,
+        ] {
+            writeln!(stdin, "{}", line).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "mcp server crashed");
+    assert!(
+        !marker.exists(),
+        "notification / bad params must never run the tool"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines.len(),
+        11,
+        "one reply per request, none for notifications: {}",
+        stdout
+    );
+    assert!(lines[0].contains("\"id\":9007199254740993"), "{}", lines[0]);
+    assert!(
+        lines[1].contains("-32602") && lines[1].contains("\"id\":2"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].contains("-32602")
+            && lines[2].contains("nope")
+            && !lines[2].contains("\"result\""),
+        "{}",
+        lines[2]
+    );
+    assert!(
+        lines[3].contains("-32600") && lines[3].contains("\"id\":4"),
+        "{}",
+        lines[3]
+    );
+    assert!(
+        lines[4].contains("-32600") && lines[4].contains("\"id\":null"),
+        "{}",
+        lines[4]
+    );
+    assert!(
+        lines[5].contains("-32600") && lines[5].contains("\"id\":null"),
+        "{}",
+        lines[5]
+    );
+    assert!(
+        lines[6].contains("-32600") && lines[6].contains("\"id\":null"),
+        "{}",
+        lines[6]
+    );
+    assert!(
+        lines[7].contains("-32602") && lines[7].contains("\"id\":7"),
+        "{}",
+        lines[7]
+    );
+    assert!(
+        lines[8].contains("\"id\":8") && lines[8].contains("\"result\""),
+        "{}",
+        lines[8]
+    );
+    assert!(
+        lines[9].contains("-32601") && lines[9].contains("\"id\":9"),
+        "{}",
+        lines[9]
+    );
+    assert!(lines[10].contains("\"id\":99"), "{}", lines[10]);
+}
