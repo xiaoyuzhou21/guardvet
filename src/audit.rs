@@ -437,6 +437,25 @@ fn verify_text(text: &str, lang: Lang) -> Result<(usize, String), (String, i32)>
     Ok((n, prev))
 }
 
+/// 读账本全文。Windows 上排他文件锁会挡住其他进程的读（锁冲突
+/// os error 33 / 共享冲突 32），并发追加时预检/复核读不到不等于账本
+/// 坏了：等持锁进程写完再读，最多等 30 秒；其他错误立即返回。
+fn read_ledger_text(path: &str) -> std::io::Result<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match std::fs::read_to_string(path) {
+            Ok(t) => return Ok(t),
+            Err(e)
+                if matches!(e.raw_os_error(), Some(32) | Some(33))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
     // 先查类型再打开：FIFO//dev/zero 直接读会挂死，/dev/null 读出空账本。
     match std::fs::metadata(path) {
@@ -462,7 +481,7 @@ pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
             );
         }
     }
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = read_ledger_text(path) else {
         return (
             lang.t("证据账本读不了", "cannot read evidence ledger")
                 .to_string(),
