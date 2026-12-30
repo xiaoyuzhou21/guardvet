@@ -768,3 +768,71 @@ fn audit_unified_report_policy_and_evidence() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
+
+/// uninstall 必须尊重 --dry-run/--skill-only/--mcp-only：此前这些开关
+/// 被解析后丢弃，--dry-run 照样真删；--skill-only 与 --mcp-only 同给
+/// 什么都不做却报成功。卸载只删自己的 SKILL.md，用户文件保留。
+#[test]
+fn uninstall_respects_dry_run_and_only_flags() {
+    let home = temp_dir("uninstall-opts");
+    let run_home = |args: &[&str]| {
+        let out = guardvet()
+            .args(args)
+            .env("GUARDVET_HOME", &home)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let skill_md = home.join(".claude/skills/guardvet/SKILL.md");
+    let cfg = home.join(".claude.json");
+
+    // 互斥开关同给：用法错误，不假成功
+    let (code, _, err) = run_home(&["install", "claude", "--skill-only", "--mcp-only", "--yes"]);
+    assert_eq!(code, 2, "both-only must be usage error: {}", err);
+    assert!(!skill_md.exists() && !cfg.exists());
+
+    let (code, _, _) = run_home(&["install", "claude", "--yes"]);
+    assert_eq!(code, 0);
+    assert!(skill_md.exists() && cfg.exists());
+    // 用户放进 Skill 目录的文件
+    let note = home.join(".claude/skills/guardvet/my-notes.txt");
+    std::fs::write(&note, "mine").unwrap();
+
+    // --dry-run 只预览：什么都不删
+    let (code, out, _) = run_home(&["uninstall", "claude", "--dry-run", "--yes"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("只预览"), "{}", out);
+    assert!(skill_md.exists(), "dry-run must not delete skill");
+    assert!(
+        std::fs::read_to_string(&cfg).unwrap().contains("guardvet"),
+        "dry-run must not touch MCP config"
+    );
+
+    // --skill-only 只删 Skill，MCP 条目保留；用户文件保留
+    let (code, _, _) = run_home(&["uninstall", "claude", "--skill-only", "--yes"]);
+    assert_eq!(code, 0);
+    assert!(!skill_md.exists());
+    assert!(note.exists(), "user file in skill dir must be kept");
+    assert!(
+        std::fs::read_to_string(&cfg).unwrap().contains("guardvet"),
+        "skill-only must keep MCP entry"
+    );
+
+    // --mcp-only 只删 MCP 条目
+    let (code, _, _) = run_home(&["uninstall", "claude", "--mcp-only", "--yes"]);
+    assert_eq!(code, 0);
+    assert!(
+        !std::fs::read_to_string(&cfg).unwrap().contains("guardvet"),
+        "mcp-only must remove MCP entry"
+    );
+    assert!(note.exists());
+
+    // uninstall --list 是用法错误，不静默列探测
+    let (code, _, _) = run_home(&["uninstall", "--list", "claude"]);
+    assert_eq!(code, 2);
+}

@@ -58,7 +58,7 @@ guardvet is an **aggregation layer**, not a bundle: subcommands forward to the i
 | `guardvet doctor [--json]` | — | Installation status of every tool |
 | `guardvet install --list` | — | detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini) |
 | `guardvet install <agent> [--yes]` | — | one-click install Skill+MCP into an agent (preview/backup/uninstall) |
-| `guardvet uninstall <agent> [--yes]` | — | remove guardvet from an agent (rollback) |
+| `guardvet uninstall <agent> [--skill-only|--mcp-only] [--dry-run] [--yes]` | — | remove guardvet from an agent (rollback) |
 | `guardvet mcp` | — | Single MCP server over stdio, all subcommands as tools |
 
 All arguments except `--lang zh|en` (any position before `--`, default Chinese; the language is forwarded to every CLI tool, coursevet Skill excepted) pass through verbatim, and everything after `--` is passed to the underlying tool untouched; see each tool's own `--help` for its flags and exit codes. Exit codes are the target tool's own; 127 = tool not installed, 2 = usage error, `doctor` exits 1 when something is missing.

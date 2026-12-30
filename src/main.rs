@@ -1828,11 +1828,15 @@ fn backup_stamp() -> String {
 /// 写文件前备份已有文件，返回备份路径（新建文件无备份）。
 fn backup_if_exists(path: &Path) -> io::Result<Option<PathBuf>> {
     if path.is_file() {
-        let bak = PathBuf::from(format!(
-            "{}.guardvet-bak-{}",
-            path.display(),
-            backup_stamp()
-        ));
+        // 同秒连装/重试不得覆盖上一份备份（原始配置备份会被已合并
+        // 配置顶掉）：已存在就加序号后缀，绝不覆盖已有备份。
+        let base = format!("{}.guardvet-bak-{}", path.display(), backup_stamp());
+        let mut bak = PathBuf::from(&base);
+        let mut n = 1;
+        while bak.exists() {
+            n += 1;
+            bak = PathBuf::from(format!("{}-{}", base, n));
+        }
         std::fs::copy(path, &bak)?;
         Ok(Some(bak))
     } else {
@@ -2118,7 +2122,25 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     0
 }
 
-fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
+/// 解析 SKILL.md frontmatter（首个 --- 块）里的 name 值。
+fn skill_frontmatter_name(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines {
+        let line = line.trim();
+        if line == "---" {
+            break;
+        }
+        if let Some(v) = line.strip_prefix("name:") {
+            return Some(v.trim().trim_matches('"').trim_matches('\'').to_string());
+        }
+    }
+    None
+}
+
+fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     let Some(home) = agent_home() else {
         eprintln!(
             "{}",
@@ -2130,44 +2152,48 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
     let mcp_path = join_rel(&home, a.mcp_file);
     // 先算好 MCP 卸载结果：配置读不了/不是合法 JSON 就在动任何
     // 文件之前停下，不删一半 Skill 再报失败。
-    let mcp_removed: Option<String> = match read_existing(&mcp_path) {
-        Ok(None) => None,
-        Ok(Some(existing)) => {
-            if a.mcp_kind == "codex-toml" {
-                remove_codex_toml(&existing)
-            } else {
-                match remove_mcp_json(&existing) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        eprintln!(
-                            "{}",
-                            lang.t(
-                                "MCP 配置不是合法 JSON，未动任何文件。",
-                                "MCP config is not valid JSON; nothing was changed."
-                            )
-                        );
-                        return 1;
+    let mcp_removed: Option<String> = if !opts.mcp {
+        None
+    } else {
+        match read_existing(&mcp_path) {
+            Ok(None) => None,
+            Ok(Some(existing)) => {
+                if a.mcp_kind == "codex-toml" {
+                    remove_codex_toml(&existing)
+                } else {
+                    match remove_mcp_json(&existing) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            eprintln!(
+                                "{}",
+                                lang.t(
+                                    "MCP 配置不是合法 JSON，未动任何文件。",
+                                    "MCP config is not valid JSON; nothing was changed."
+                                )
+                            );
+                            return 1;
+                        }
                     }
                 }
             }
-        }
-        Err(e) => {
-            eprintln!(
-                "{}",
-                lang.t(
-                    &format!(
-                        "MCP 配置 {} 存在但读不了（{}），未动任何文件。",
-                        mcp_path.display(),
-                        e
-                    ),
-                    &format!(
-                        "MCP config {} exists but cannot be read ({}); nothing was changed.",
-                        mcp_path.display(),
-                        e
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    lang.t(
+                        &format!(
+                            "MCP 配置 {} 存在但读不了（{}），未动任何文件。",
+                            mcp_path.display(),
+                            e
+                        ),
+                        &format!(
+                            "MCP config {} exists but cannot be read ({}); nothing was changed.",
+                            mcp_path.display(),
+                            e
+                        )
                     )
-                )
-            );
-            return 1;
+                );
+                return 1;
+            }
         }
     };
     println!(
@@ -2177,17 +2203,31 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
             &format!("Uninstalling guardvet from {}:", a.name)
         )
     );
-    if let Some(sd) = &skill_dir {
+    if opts.skill {
+        if let Some(sd) = &skill_dir {
+            println!(
+                "  Skill 目录 {}（仅当确为 guardvet Skill 时删除）",
+                sd.display()
+            );
+        }
+    }
+    if opts.mcp {
         println!(
-            "  Skill 目录 {}（仅当确为 guardvet Skill 时删除）",
-            sd.display()
+            "  MCP 条目 {} 里的 guardvet 一条（其余配置保留，先备份）",
+            mcp_path.display()
         );
     }
-    println!(
-        "  MCP 条目 {} 里的 guardvet 一条（其余配置保留，先备份）",
-        mcp_path.display()
-    );
-    if !yes {
+    if opts.dry_run {
+        println!(
+            "{}",
+            lang.t(
+                "（--dry-run：只预览，没有删任何文件。）",
+                "(--dry-run: preview only, nothing deleted.)"
+            )
+        );
+        return 0;
+    }
+    if !opts.yes {
         use std::io::IsTerminal;
         if !io::stdin().is_terminal() {
             println!(
@@ -2209,30 +2249,51 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, yes: bool) -> i32 {
             return 0;
         }
     }
-    if let Some(sd) = &skill_dir {
-        let skill_md = sd.join("SKILL.md");
-        let is_ours = std::fs::read_to_string(&skill_md)
-            .map(|t| t.contains("name: guardvet"))
-            .unwrap_or(false);
-        if is_ours {
-            match std::fs::remove_dir_all(sd) {
-                Ok(()) => println!("  ✓ {}", sd.display()),
-                Err(e) => {
-                    eprintln!("  ✗ {}: {}", sd.display(), e);
-                    return 1;
+    if opts.skill {
+        if let Some(sd) = &skill_dir {
+            let skill_md = sd.join("SKILL.md");
+            // 身份判定认 frontmatter 里精确的 name 行，不认正文子串；
+            // 只删自己装的 SKILL.md，用户放进目录的其它文件保留。
+            let is_ours = std::fs::read_to_string(&skill_md)
+                .map(|t| skill_frontmatter_name(&t).as_deref() == Some("guardvet"))
+                .unwrap_or(false);
+            if is_ours {
+                match std::fs::remove_file(&skill_md) {
+                    Ok(()) => {
+                        println!("  ✓ {}", skill_md.display());
+                        if std::fs::remove_dir(sd).is_err() && sd.exists() {
+                            println!(
+                                "{}",
+                                lang.t(
+                                    &format!(
+                                        "  Skill 目录 {} 里还有其它文件，保留不动。",
+                                        sd.display()
+                                    ),
+                                    &format!(
+                                        "  Skill dir {} still holds other files; kept.",
+                                        sd.display()
+                                    )
+                                )
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("  ✗ {}: {}", skill_md.display(), e);
+                        return 1;
+                    }
                 }
+            } else if sd.exists() {
+                println!(
+                    "{}",
+                    lang.t(
+                        "  跳过 Skill 目录：里面不是 guardvet 的 SKILL.md，不动它。",
+                        "  Skipped skill dir: not guardvet's SKILL.md, left untouched."
+                    )
+                );
             }
-        } else if sd.exists() {
-            println!(
-                "{}",
-                lang.t(
-                    "  跳过 Skill 目录：里面不是 guardvet 的 SKILL.md，不动它。",
-                    "  Skipped skill dir: not guardvet's SKILL.md, left untouched."
-                )
-            );
         }
     }
-    {
+    if opts.mcp {
         match mcp_removed {
             Some(text) => match write_with_backup(&mcp_path, &text) {
                 Ok(_) => println!("  ✓ MCP {}", mcp_path.display()),
@@ -2268,9 +2329,10 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
         dry_run: false,
         yes: false,
     };
+    let mut list = false;
     for a in rest {
         match a.as_str() {
-            "--list" | "list" => return install_list(lang),
+            "--list" | "list" => list = true,
             "--dry-run" => opts.dry_run = true,
             "--yes" | "-y" => opts.yes = true,
             "--skill-only" => opts.mcp = false,
@@ -2288,7 +2350,42 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
             }
         }
     }
+    if list {
+        // --list 只做探测：与目标/其它开关同给、或用在 uninstall 下，
+        // 都是用法错误，不静默吞掉多余参数。
+        if uninstall || target.is_some() || opts.dry_run || opts.yes || !opts.skill || !opts.mcp {
+            eprintln!(
+                "{}",
+                lang.t(
+                    "用法错误：--list 只能单独用（guardvet install --list），不能带目标或其它开关，uninstall 也没有 --list。",
+                    "Usage error: --list stands alone (guardvet install --list); no target or other flags, and uninstall has no --list."
+                )
+            );
+            return 2;
+        }
+        return install_list(lang);
+    }
+    if !opts.skill && !opts.mcp {
+        eprintln!(
+            "{}",
+            lang.t(
+                "用法错误：--skill-only 与 --mcp-only 互斥，不能同给（那样什么都不做）。",
+                "Usage error: --skill-only and --mcp-only are mutually exclusive."
+            )
+        );
+        return 2;
+    }
     let Some(target) = target else {
+        if uninstall {
+            eprintln!(
+                "{}",
+                lang.t(
+                    "用法错误：uninstall 要给目标 agent（claude/codex/cursor/windsurf/gemini）。",
+                    "Usage error: uninstall needs a target agent (claude/codex/cursor/windsurf/gemini)."
+                )
+            );
+            return 2;
+        }
         return install_list(lang);
     };
     let Some(agent) = AGENTS.iter().find(|a| a.id == target) else {
@@ -2302,7 +2399,7 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
         return 2;
     };
     if uninstall {
-        uninstall_agent(lang, agent, opts.yes)
+        uninstall_agent(lang, agent, &opts)
     } else {
         install_agent(lang, agent, &opts)
     }
@@ -2337,7 +2434,7 @@ guardvet 是聚合层：子命令转发给已安装的独立工具并透传退�
   guardvet doctor [--json]                  查全部工具安装状态（缺失给安装命令）\n\
   guardvet install --list                   探测本机 agent app（Claude Code/Codex/Cursor/Windsurf/Gemini）\n\
   guardvet install <agent> [--yes]          一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载）\n\
-  guardvet uninstall <agent> [--yes]        从指定 agent 卸载 guardvet（回滚）\n\
+  guardvet uninstall <agent> [--skill-only|--mcp-only] [--dry-run] [--yes]        从指定 agent 卸载 guardvet（回滚）\n\
   guardvet mcp                              单 MCP 服务器（stdio，聚合全部子命令为工具）\n\
   guardvet --help | --version               帮助 / 版本\n\
 \n\
@@ -2375,7 +2472,7 @@ USAGE:\n\
   guardvet doctor [--json]                  installation status of every tool\n\
   guardvet install --list                   detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini)\n\
   guardvet install <agent> [--yes]          one-click install Skill+MCP into an agent (preview/backup/uninstall)\n\
-  guardvet uninstall <agent> [--yes]        remove guardvet from an agent (rollback)\n\
+  guardvet uninstall <agent> [--skill-only|--mcp-only] [--dry-run] [--yes]        remove guardvet from an agent (rollback)\n\
   guardvet mcp                              single MCP server over stdio (all subcommands as tools)\n\
   guardvet --help | --version               help / version\n\
 \n\

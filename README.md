@@ -58,7 +58,7 @@ guardvet 是**聚合层**，不是把所有工具塞进一个二进制：子命�
 | `guardvet doctor [--json]` | — | 查全部工具安装状态，缺失给安装命令 |
 | `guardvet install --list` | — | 探测本机 agent app（Claude Code/Codex/Cursor/Windsurf/Gemini） |
 | `guardvet install <agent> [--yes]` | — | 一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载） |
-| `guardvet uninstall <agent> [--yes]` | — | 从指定 agent 卸载 guardvet（回滚） |
+| `guardvet uninstall <agent> [--skill-only|--mcp-only] [--dry-run] [--yes]` | — | 从指定 agent 卸载 guardvet（回滚） |
 | `guardvet mcp` | — | 单 MCP 服务器（stdio），全部子命令聚合为工具 |
 
 参数除 `--lang zh|en`（`--` 之前任意位置，默认中文；全部 CLI 工具都会收到语言转发，coursevet Skill 除外）外原样转发，`--` 之后的参数一律原样透传给底层工具；各工具自己的 `--help` 看完整参数与退出码。退出码透传目标工具；工具未安装为 127，用法错误为 2，`doctor` 有缺失为 1。
