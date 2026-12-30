@@ -93,7 +93,7 @@ Then run `guardvet doctor`.
 }
 ```
 
-Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `check_csv`, `audit_allow`, `audit_files`, `ingest`, `receipt`, `probe`, `ctx`, `course`, `make_diorama`, `make_poster`, `doctor`, `image_guide`. Check tools take a `file` path; others take an `args` array passed through verbatim. A missing underlying tool returns an error with its install command — never a fake pass.
+Tools mirror the subcommands: `check_archive`, `check_office`, `check_svg`, `check_csv`, `audit_allow`, `audit_files`, `ingest`, `receipt`, `probe`, `ctx`, `course`, `make_diorama`, `make_poster`, `doctor`, `image_guide`. Check tools take a `file` path; others take an `args` array passed through verbatim. A missing underlying tool returns an error with its install command — never a fake pass. Tools run via MCP or `audit` have a 300s timeout (`GUARDVET_TOOL_TIMEOUT_SECS`, 1–86400): on timeout the direct child is killed and `[exit 124]` is reported (audit records an error), so a hung tool cannot hang the server or the gate; if a descendant still holds the output pipe after the tool exits, the captured output is returned and marked possibly incomplete. Direct subcommand forwarding has no timeout and passes arguments and exit codes through verbatim.
 
 ## Skill
 

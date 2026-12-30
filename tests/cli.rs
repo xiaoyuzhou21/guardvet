@@ -1232,3 +1232,159 @@ fn audit_evidence_concurrent_appends_chain_intact() {
     let (code, out, _) = run(&["audit", "--verify-evidence", &lp]);
     assert_eq!(code, 0, "chain intact after concurrency: {}", out);
 }
+
+/// MCP 工具挂死不能把服务器无限拖住：超时杀直接子进程、报 [exit 124]
+/// 与 isError，后续请求照答。此前 run_capture 无超时 child.wait() 死等。
+#[cfg(unix)]
+#[test]
+fn mcp_tool_timeout_kills_hung_tool_and_server_survives() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-mcp-timeout");
+    let fake = dir.join("svgvet");
+    std::fs::write(&fake, "#!/bin/sh\necho start\n/bin/sleep 30\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-mcp-timeout");
+    let started = std::time::Instant::now();
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env("GUARDVET_TOOL_TIMEOUT_SECS", "1")
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"check_svg","arguments":{{"file":"a.svg"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "hung tool dragged MCP server: {:?}",
+        started.elapsed()
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout.lines().next().unwrap_or("");
+    assert!(first.contains("start"), "partial output kept: {}", first);
+    assert!(first.contains("超时"), "timeout note missing: {}", first);
+    assert!(first.contains("[exit 124]"), "exit 124 missing: {}", first);
+    assert!(first.contains("\"isError\":true"), "{}", first);
+    assert!(
+        stdout.contains("\"id\":2"),
+        "server did not answer ping after timeout: {}",
+        stdout
+    );
+}
+
+/// 工具已退出、孙进程占着输出管道：不能无限等读线程 join；宽限后
+/// 返回已捕获输出并明示可能不完整，退出码如实 [exit 0] 但 isError。
+#[cfg(unix)]
+#[test]
+fn mcp_grandchild_holding_pipe_does_not_hang() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-mcp-grandchild");
+    let fake = dir.join("svgvet");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho early\n(/bin/sleep 30; echo late) &\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-mcp-grandchild");
+    let started = std::time::Instant::now();
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"check_svg","arguments":{{"file":"a.svg"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "grandchild pipe dragged MCP server: {:?}",
+        started.elapsed()
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout.lines().next().unwrap_or("");
+    assert!(first.contains("early"), "captured output kept: {}", first);
+    assert!(
+        first.contains("可能不完整"),
+        "incomplete note missing: {}",
+        first
+    );
+    assert!(first.contains("[exit 0]"), "real exit kept: {}", first);
+    assert!(first.contains("\"isError\":true"), "{}", first);
+    assert!(
+        stdout.contains("\"id\":2"),
+        "server did not answer ping: {}",
+        stdout
+    );
+}
+
+/// audit 里工具挂死同样超时：记 error + exit 124，门禁不通过，
+/// 不无限等。此前 audit run_tool 无超时。
+#[cfg(unix)]
+#[test]
+fn audit_tool_timeout_is_error_not_hang() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-audit-timeout");
+    let fake = dir.join("svgvet");
+    std::fs::write(&fake, "#!/bin/sh\n/bin/sleep 30\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-audit-timeout");
+    let file = dir.join("a.svg");
+    std::fs::write(&file, "<svg/>\n").unwrap();
+    let started = std::time::Instant::now();
+    let out = guardvet()
+        .args(["audit", file.to_str().unwrap()])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env("GUARDVET_TOOL_TIMEOUT_SECS", "1")
+        .env_remove("USERPROFILE")
+        .output()
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "hung tool dragged audit: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(out.status.code(), Some(1), "audit gate must fail");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("error"), "status error: {}", stdout);
+    assert!(stdout.contains("超时"), "timeout note: {}", stdout);
+    // JSON 报告体（即证据记录体）里退出码记 124、状态 error
+    let out = guardvet()
+        .args(["audit", "--json", file.to_str().unwrap()])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env("GUARDVET_TOOL_TIMEOUT_SECS", "1")
+        .env_remove("USERPROFILE")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"status\":\"error\",\"exit\":124"),
+        "json exit 124: {}",
+        stdout
+    );
+}

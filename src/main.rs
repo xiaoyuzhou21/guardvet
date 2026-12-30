@@ -571,29 +571,141 @@ struct DoctorRow {
     hint: Option<String>,
 }
 
-/// 有界读一个流：最多保留 cap 字节，其余继续排空丢弃并标记截断。
-/// 只读不排空的话，子进程写满管道（约 64KB）就会堵死；无界收集的话，
-/// 工具喷几百 MB 输出能把 guardvet（尤其 MCP 服务器）内存撑爆。
-fn read_capped<R: Read>(mut r: R, cap: usize) -> (Vec<u8>, bool) {
-    let mut kept: Vec<u8> = Vec::new();
-    let mut truncated = false;
-    let mut buf = [0u8; 8192];
-    loop {
-        match r.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if kept.len() < cap {
-                    let take = (cap - kept.len()).min(n);
-                    kept.extend_from_slice(&buf[..take]);
-                    truncated |= take < n;
-                } else {
-                    truncated = true;
+/// MCP/audit 里跑外部工具的默认超时（秒）。直接转发子命令不设超时
+/// （用户在终端前，可 Ctrl-C、参数与退出码原样透传）；但 MCP 服务器
+/// 与 audit 是无人值守的：工具挂死不能把服务器/门禁无限拖住。
+/// `GUARDVET_TOOL_TIMEOUT_SECS` 可调（1..=86400 的整数，非法值回默认）。
+pub(crate) const TOOL_TIMEOUT_DEFAULT_SECS: u64 = 300;
+
+pub(crate) fn tool_timeout_from(raw: Option<&str>) -> std::time::Duration {
+    let secs = raw
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|s| (1..=86_400).contains(s))
+        .unwrap_or(TOOL_TIMEOUT_DEFAULT_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
+fn tool_timeout() -> std::time::Duration {
+    tool_timeout_from(env::var("GUARDVET_TOOL_TIMEOUT_SECS").ok().as_deref())
+}
+
+pub(crate) struct Captured {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub truncated: bool,
+    pub timed_out: bool,
+    /// 子进程已退出/被杀，但其后代仍占着输出管道：宽限后返回已捕获
+    /// 部分，输出可能不完整，调用方必须明示、不能当完整结果。
+    pub pipe_held: bool,
+    pub timeout_secs: u64,
+}
+
+#[derive(Default)]
+struct CaptureState {
+    kept: Vec<u8>,
+    truncated: bool,
+    done: bool,
+}
+
+/// 有界捕获跑一个外部工具：双流线程增量排空（防管道堵死/内存无界），
+/// 带超时（到时杀直接子进程、code=124）。子进程退出后只给读线程
+/// 2 秒宽限排空：孙进程占着管道时不再无限等 join，返回已捕获部分
+/// 并置 pipe_held。注意只杀直接子进程、不杀进程组，后代可能仍在跑。
+pub(crate) fn run_captured(prog: &Path, argv: &[String], cap: usize) -> Result<Captured, String> {
+    let timeout = tool_timeout();
+    let mut child = Command::new(prog)
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let spawn_reader = |pipe: Option<Box<dyn Read + Send>>| {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(CaptureState::default()));
+        if let Some(mut r) = pipe {
+            let state2 = state.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match r.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Ok(mut s) = state2.lock() {
+                                if s.kept.len() < cap {
+                                    let take = (cap - s.kept.len()).min(n);
+                                    s.kept.extend_from_slice(&buf[..take]);
+                                    s.truncated |= take < n;
+                                } else {
+                                    s.truncated = true;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
                 }
-            }
-            Err(_) => break,
+                if let Ok(mut s) = state2.lock() {
+                    s.done = true;
+                }
+            });
+        } else if let Ok(mut s) = state.lock() {
+            s.done = true;
         }
+        state
+    };
+    let out_state = spawn_reader(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let err_state = spawn_reader(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + timeout;
+    let mut timed_out = false;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status_code(&status),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break 124;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    // 宽限排空：正常 EOF 立刻 done；后代占管道则 2 秒后带已捕获部分走。
+    let grace_end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let is_done = |s: &std::sync::Arc<std::sync::Mutex<CaptureState>>| {
+        s.lock().map(|g| g.done).unwrap_or(true)
+    };
+    while !(is_done(&out_state) && is_done(&err_state)) && std::time::Instant::now() < grace_end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    (kept, truncated)
+    let pipe_held = !(is_done(&out_state) && is_done(&err_state));
+    let snapshot = |s: &std::sync::Arc<std::sync::Mutex<CaptureState>>| match s.lock() {
+        Ok(g) => (g.kept.clone(), g.truncated),
+        Err(_) => (Vec::new(), false),
+    };
+    let (stdout, out_truncated) = snapshot(&out_state);
+    let (stderr, err_truncated) = snapshot(&err_state);
+    Ok(Captured {
+        code,
+        stdout,
+        stderr,
+        truncated: out_truncated || err_truncated,
+        timed_out,
+        pipe_held,
+        timeout_secs: timeout.as_secs(),
+    })
 }
 
 /// 探版本带 2 秒超时：PATH 上若有个挂死/等输入的同名坏二进制，
@@ -1427,42 +1539,19 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
 const MCP_CAPTURE_CAP: usize = 200_000;
 
 fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
-    let mut child = match Command::new(prog)
-        .args(argv)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+    let cap = match run_captured(prog, argv, MCP_CAPTURE_CAP) {
         Ok(c) => c,
         Err(e) => return (format!("{}: {}", prog.display(), e), true),
     };
-    // 两条流各起线程有界排空：只读一条的话，另一条写满管道会把
-    // 子进程堵死；两条都无界收集则内存无上限。
-    let out_thread = child
-        .stdout
-        .take()
-        .map(|s| std::thread::spawn(move || read_capped(s, MCP_CAPTURE_CAP)));
-    let err_thread = child
-        .stderr
-        .take()
-        .map(|s| std::thread::spawn(move || read_capped(s, MCP_CAPTURE_CAP)));
-    let status = match child.wait() {
-        Ok(s) => s,
-        Err(e) => return (format!("{}: {}", prog.display(), e), true),
-    };
-    let (out_bytes, out_truncated) = out_thread.and_then(|t| t.join().ok()).unwrap_or_default();
-    let (err_bytes, err_truncated) = err_thread.and_then(|t| t.join().ok()).unwrap_or_default();
-    let mut text = String::from_utf8_lossy(&out_bytes).into_owned();
-    let err = String::from_utf8_lossy(&err_bytes);
+    let mut text = String::from_utf8_lossy(&cap.stdout).into_owned();
+    let err = String::from_utf8_lossy(&cap.stderr);
     if !err.trim().is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
         text.push_str(&err);
     }
-    let code = status_code(&status);
-    if out_truncated || err_truncated || text.len() > MCP_CAPTURE_CAP {
+    if cap.truncated || text.len() > MCP_CAPTURE_CAP {
         // 按字符边界截断：直接 truncate(200_000) 若切点落在
         // 中文等多字节字符中间会 panic，MCP 服务器当场崩。
         if text.len() > MCP_CAPTURE_CAP {
@@ -1474,8 +1563,26 @@ fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
         }
         text.push_str(lang.t("\n…（输出过长，已截断）", "\n...(output truncated)"));
     }
-    text.push_str(&format!("\n[exit {}]", code));
-    (text, code != 0)
+    if cap.timed_out {
+        let note = match lang {
+            Lang::Zh => format!(
+                "\n…（工具运行超过 {} 秒超时，已杀掉直接子进程；其后代进程可能仍在运行。可用 GUARDVET_TOOL_TIMEOUT_SECS 调整）",
+                cap.timeout_secs
+            ),
+            Lang::En => format!(
+                "\n...(tool timed out after {}s; direct child killed, descendants may still run. Tune with GUARDVET_TOOL_TIMEOUT_SECS)",
+                cap.timeout_secs
+            ),
+        };
+        text.push_str(&note);
+    } else if cap.pipe_held {
+        text.push_str(lang.t(
+            "\n…（工具已退出但其后代仍占输出管道，以上输出可能不完整）",
+            "\n...(tool exited but a descendant still holds the output pipe; output above may be incomplete)",
+        ));
+    }
+    text.push_str(&format!("\n[exit {}]", cap.code));
+    (text, cap.code != 0 || cap.pipe_held)
 }
 
 fn rpc_result(id: &Json, result_json: &str) -> String {
@@ -2903,18 +3010,20 @@ mod tests {
     }
 
     #[test]
-    fn read_capped_keeps_cap_and_drains_rest() {
-        let data = vec![b'x'; 100_000];
-        let (kept, truncated) = read_capped(&data[..], 1_000);
-        assert_eq!(kept.len(), 1_000);
-        assert!(truncated);
-        let (kept, truncated) = read_capped(&b"short"[..], 1_000);
-        assert_eq!(kept, b"short");
-        assert!(!truncated);
-        // 恰好等于上限不算截断
-        let (kept, truncated) = read_capped(&data[..1_000], 1_000);
-        assert_eq!(kept.len(), 1_000);
-        assert!(!truncated);
+    fn tool_timeout_env_parse() {
+        use std::time::Duration;
+        assert_eq!(tool_timeout_from(None), Duration::from_secs(300));
+        assert_eq!(tool_timeout_from(Some("1")), Duration::from_secs(1));
+        assert_eq!(tool_timeout_from(Some(" 60 ")), Duration::from_secs(60));
+        // 0/负数/非数字/过大一律回默认，不允许关掉超时把 MCP 挂死
+        for bad in ["0", "-5", "abc", "86401", ""] {
+            assert_eq!(
+                tool_timeout_from(Some(bad)),
+                Duration::from_secs(300),
+                "{}",
+                bad
+            );
+        }
     }
 
     #[test]

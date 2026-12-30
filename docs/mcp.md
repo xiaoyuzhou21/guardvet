@@ -121,7 +121,11 @@ check 类传 `file` 路径（可再用 `args` 追加参数）；其余传 `args`
 静默忽略）；`params` 层未知/重复键同样回 `-32602` 不执行
 （`_meta` 放行），无 `id` 的通知永不执行、永不回复，未知工具
 回 `-32602`。返回文本末尾有 `[exit N]`；`isError=true` 先读
-文本——真发现和工具未装都会是 error，靠文本区分。
+文本——真发现和工具未装都会是 error，靠文本区分。跑工具默认
+300 秒超时（环境变量 `GUARDVET_TOOL_TIMEOUT_SECS` 可调，1–86400）：
+超时杀掉直接子进程并报 `[exit 124]`（后代进程可能仍在运行），
+挂死的工具不再拖死服务器；工具已退出但后代仍占输出管道时，
+返回已捕获输出并明示可能不完整（`isError=true`）。
 
 Check tools take a `file` path (plus optional `args`); the rest take
 an `args` array passed through verbatim. Unknown or duplicate
@@ -130,7 +134,12 @@ for unknown/duplicate `params` keys (`-32602`, `_meta` allowed),
 notifications without an `id` are never executed or answered, and
 unknown tools return `-32602`. Replies end with
 `[exit N]`; on `isError=true` read the text — findings and missing
-tools both surface as errors.
+tools both surface as errors. Tool runs time out after 300s by
+default (`GUARDVET_TOOL_TIMEOUT_SECS`, 1–86400): the direct child
+is killed and `[exit 124]` reported (descendants may still run),
+so a hung tool cannot hang the server; if a descendant still holds
+the output pipe after the tool exits, captured output is returned
+and marked possibly incomplete (`isError=true`).
 
 | MCP 工具 Tool | 底层 Underlying | 做什么 What | 参数 Args 示例 |
 |---|---|---|---|

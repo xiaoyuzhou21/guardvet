@@ -5,7 +5,7 @@ license: MIT
 compatibility: "需要 guardvet 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，guardvet 本身不内嵌检查逻辑。Requires the guardvet binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.5.7"
+  version: "0.5.8"
   homepage: "https://github.com/xiaoyuzhou21/guardvet"
 ---
 
@@ -99,6 +99,9 @@ guardvet doctor --json   # 机器读清单（manifest/1）
 - `doctor` 无参数；`image_guide` 可选 `args: ["meta"]` 或 `["batch"]`。
 - 返回文本末尾有 `[exit N]`；`isError=true` 时先读文本——可能是
   真发现，也可能是底层工具未装（文本里有安装命令）。
+- MCP/`audit` 跑工具默认 300 秒超时（`GUARDVET_TOOL_TIMEOUT_SECS`
+  可调）：`[exit 124]` 是超时杀掉直接子进程、检查未完成，不要当
+  通过；文本明示「输出可能不完整」时同样不要当完整结果。
 - 英文输出：配置里写 `args: ["mcp", "--lang", "en"]`。
 - Claude Code / Codex / Cursor 的一键配置片段见仓内
   [`docs/mcp.md`](https://github.com/xiaoyuzhou21/guardvet/blob/main/docs/mcp.md)。

@@ -105,7 +105,7 @@ guardvet doctor        # 看哪些工具已装、缺的给一键安装命令
 }
 ```
 
-工具名与子命令对应：`check_archive`、`check_office`、`check_svg`、`check_csv`、`audit_allow`、`audit_files`、`ingest`、`receipt`、`probe`、`ctx`、`course`、`make_diorama`、`make_poster`、`doctor`、`image_guide`。check 类工具传 `file` 路径；其余传 `args` 数组（原样转发）。底层工具没装时返回错误并附安装命令，不会假装检查过。
+工具名与子命令对应：`check_archive`、`check_office`、`check_svg`、`check_csv`、`audit_allow`、`audit_files`、`ingest`、`receipt`、`probe`、`ctx`、`course`、`make_diorama`、`make_poster`、`doctor`、`image_guide`。check 类工具传 `file` 路径；其余传 `args` 数组（原样转发）。底层工具没装时返回错误并附安装命令，不会假装检查过。MCP 与 `audit` 里跑工具带 300 秒超时（`GUARDVET_TOOL_TIMEOUT_SECS` 可调，1–86400）：超时杀掉直接子进程、报 `[exit 124]`（audit 记 error），工具挂死不再拖死服务器/门禁；工具已退出但其后代仍占输出管道时，返回已捕获输出并明示可能不完整。直接转发子命令不设超时，参数与退出码原样透传。
 
 MCP Registry name: `mcp-name: io.github.xiaoyuzhou21/guardvet`（运行 / run: `guardvet mcp`）
 

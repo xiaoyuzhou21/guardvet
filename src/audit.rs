@@ -8,12 +8,10 @@
 //! 工具缺失/不支持的格式如实标 missing/skipped，绝不算通过。
 
 use crate::{
-    install_hint, json_escape, locate, parse_json_strict, read_capped, status_code, tool, Json,
-    Lang, VERSION,
+    install_hint, json_escape, locate, parse_json_strict, run_captured, tool, Json, Lang, VERSION,
 };
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 // ------------------------------------------------------------ SHA-256（自有实现，零依赖）
 
@@ -200,43 +198,45 @@ struct Entry {
     detail: String,
 }
 
-fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String) {
+/// 返回（退出码， 输出， 输出不完整）。超时 code=124；工具已退出但
+/// 后代占管道时退出码如实保留、但 incomplete=true，状态记 error 不算
+/// pass——输出可能没收全，不能拿半截报告当检查通过。
+fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String, bool) {
     let Some(prog) = locate(bin) else {
-        return (127, String::new());
+        return (127, String::new(), false);
     };
     let mut argv: Vec<String> = prefix.iter().map(|s| s.to_string()).collect();
     argv.push(file.to_string());
     argv.push("--json".to_string());
     crate::append_lang(&mut argv, lang);
-    let mut child = match Command::new(&prog)
-        .args(&argv)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+    let cap = match run_captured(&prog, &argv, 200_000) {
         Ok(c) => c,
-        Err(e) => return (3, e.to_string()),
+        Err(e) => return (3, e, false),
     };
-    let out_t = child
-        .stdout
-        .take()
-        .map(|s| std::thread::spawn(move || read_capped(s, 200_000)));
-    let err_t = child
-        .stderr
-        .take()
-        .map(|s| std::thread::spawn(move || read_capped(s, 200_000)));
-    let code = match child.wait() {
-        Ok(s) => status_code(&s),
-        Err(_) => 3,
-    };
-    let (out, _) = out_t.and_then(|t| t.join().ok()).unwrap_or_default();
-    let (err, _) = err_t.and_then(|t| t.join().ok()).unwrap_or_default();
-    let mut text = String::from_utf8_lossy(&out).into_owned();
-    if !err.is_empty() {
-        text.push_str(&String::from_utf8_lossy(&err));
+    let mut text = String::new();
+    // 超时/不完整说明放最前：detail 只留前 400 字，放后面会被截掉。
+    if cap.timed_out {
+        text.push_str(&match lang {
+            Lang::Zh => format!(
+                "工具运行超过 {} 秒超时，已杀掉直接子进程（后代可能仍在运行），未完成检查。可用 GUARDVET_TOOL_TIMEOUT_SECS 调整。\n",
+                cap.timeout_secs
+            ),
+            Lang::En => format!(
+                "Tool timed out after {}s; direct child killed (descendants may still run), check incomplete. Tune with GUARDVET_TOOL_TIMEOUT_SECS.\n",
+                cap.timeout_secs
+            ),
+        });
+    } else if cap.pipe_held {
+        text.push_str(lang.t(
+            "工具已退出但其后代仍占输出管道，输出可能不完整，未按通过处理。\n",
+            "Tool exited but a descendant still holds the output pipe; output may be incomplete, not treated as pass.\n",
+        ));
     }
-    (code, text)
+    text.push_str(&String::from_utf8_lossy(&cap.stdout));
+    if !cap.stderr.is_empty() {
+        text.push_str(&String::from_utf8_lossy(&cap.stderr));
+    }
+    (cap.code, text, cap.pipe_held && !cap.timed_out)
 }
 
 fn verdict(entries: &[Entry], policy: Policy) -> (bool, i32) {
@@ -928,10 +928,10 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                         detail: install_hint(tool(bin), lang),
                     });
                 } else {
-                    let (code, out) = run_tool(bin, prefix, file, lang);
-                    let status = match code {
-                        0 => "pass",
-                        1 => "findings",
+                    let (code, out, incomplete) = run_tool(bin, prefix, file, lang);
+                    let status = match (code, incomplete) {
+                        (0, false) => "pass",
+                        (1, false) => "findings",
                         _ => "error",
                     };
                     entries.push(Entry {
