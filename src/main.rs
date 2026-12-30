@@ -202,7 +202,7 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-fn tool(bin: &str) -> &'static Tool {
+pub(crate) fn tool(bin: &str) -> &'static Tool {
     TOOLS
         .iter()
         .find(|t| t.bin == bin)
@@ -210,7 +210,7 @@ fn tool(bin: &str) -> &'static Tool {
 }
 
 /// 给缺失工具的一键安装命令（按可用渠道诚实列出）。
-fn install_hint(t: &Tool, lang: Lang) -> String {
+pub(crate) fn install_hint(t: &Tool, lang: Lang) -> String {
     let mut s = String::new();
     s.push_str(lang.t(
         &format!(

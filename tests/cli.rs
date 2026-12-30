@@ -769,6 +769,52 @@ fn audit_unified_report_policy_and_evidence() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// audit 参数严格化：重复 --policy 后者覆盖可把 strict 静默降级、
+/// 重复 --evidence 可换账本、--verify-evidence 与文件同给静默忽略
+/// 文件——三者都必须报错退出 2。工具缺失时文本报告要给一键安装
+/// 命令（与路由子命令同规矩），不能只报 missing。
+#[test]
+fn audit_rejects_duplicate_and_mixed_args_and_hints_missing_tool() {
+    for args in [
+        vec![
+            "audit",
+            "--policy",
+            "strict",
+            "--policy",
+            "report-only",
+            "x.svg",
+        ],
+        vec![
+            "audit",
+            "--evidence",
+            "a.jsonl",
+            "--evidence",
+            "b.jsonl",
+            "x.svg",
+        ],
+        vec!["audit", "--verify-evidence", "a.jsonl", "x.svg"],
+        vec!["audit", "x.svg", "--verify-evidence", "a.jsonl"],
+        vec![
+            "audit",
+            "--verify-evidence",
+            "a.jsonl",
+            "--verify-evidence",
+            "b.jsonl",
+        ],
+        vec!["audit", "--json", "--verify-evidence", "a.jsonl"],
+    ] {
+        let (code, out, err) = run_isolated(&args);
+        assert_eq!(code, 2, "{args:?} must exit 2: {out} {err}");
+    }
+    let (code, out, _) = run_isolated(&["audit", "x.svg"]);
+    assert_eq!(code, 1, "missing tool must not pass: {out}");
+    assert!(out.contains("missing"), "{out}");
+    assert!(
+        out.contains("cargo install svgvet"),
+        "missing tool must carry install command: {out}"
+    );
+}
+
 /// uninstall 必须尊重 --dry-run/--skill-only/--mcp-only：此前这些开关
 /// 被解析后丢弃，--dry-run 照样真删；--skill-only 与 --mcp-only 同给
 /// 什么都不做却报成功。卸载只删自己的 SKILL.md，用户文件保留。

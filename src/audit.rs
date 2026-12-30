@@ -8,7 +8,8 @@
 //! 工具缺失/不支持的格式如实标 missing/skipped，绝不算通过。
 
 use crate::{
-    json_escape, locate, parse_json_strict, read_capped, status_code, Json, Lang, VERSION,
+    install_hint, json_escape, locate, parse_json_strict, read_capped, status_code, tool, Json,
+    Lang, VERSION,
 };
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -777,14 +778,32 @@ fn append_evidence(
 
 pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
     let mut policy = Policy::Standard;
+    let mut policy_seen = false;
     let mut json = false;
     let mut evidence: Option<String> = None;
+    let mut verify: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
+    // 重复选项一律报错：后者覆盖前者会让 --policy strict 被尾随的
+    // report-only 静默降级、--evidence 被换账本，门禁形同虚设。
+    let dup = |flag: &str| {
+        (
+            lang.t(
+                &format!("参数 {flag} 重复给出，拒绝执行（后者覆盖前者会静默降级/换账本）"),
+                &format!("argument {flag} given twice; refusing (a later value must not silently override)"),
+            )
+            .to_string(),
+            2,
+        )
+    };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
             "--policy" => {
+                if policy_seen {
+                    return dup("--policy");
+                }
+                policy_seen = true;
                 i += 1;
                 policy = match args.get(i).map(|s| s.as_str()) {
                     Some("strict") => Policy::Strict,
@@ -794,6 +813,9 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                 };
             }
             "--evidence" => {
+                if evidence.is_some() {
+                    return dup("--evidence");
+                }
                 i += 1;
                 match args.get(i) {
                     Some(p) => evidence = Some(p.clone()),
@@ -801,11 +823,14 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                 }
             }
             "--verify-evidence" => {
+                if verify.is_some() {
+                    return dup("--verify-evidence");
+                }
                 i += 1;
-                return match args.get(i) {
-                    Some(p) => verify_evidence(p, lang),
-                    None => (usage(lang), 2),
-                };
+                match args.get(i) {
+                    Some(p) => verify = Some(p.clone()),
+                    None => return (usage(lang), 2),
+                }
             }
             "--" => {
                 files.extend(args[i + 1..].iter().cloned());
@@ -815,6 +840,21 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
             a => files.push(a.to_string()),
         }
         i += 1;
+    }
+    if let Some(path) = &verify {
+        // 复核是独立模式：与文件/策略/账本/--json 同给时旧版静默忽略
+        // 其余参数，看似审了文件其实只复核了账本。混用一律报错。
+        if !files.is_empty() || policy_seen || evidence.is_some() || json {
+            return (
+                lang.t(
+                    "--verify-evidence 是独立模式，不能与文件/--policy/--evidence/--json 同给；未执行任何检查",
+                    "--verify-evidence is a standalone mode and cannot be combined with files/--policy/--evidence/--json; nothing was checked",
+                )
+                .to_string(),
+                2,
+            );
+        }
+        return verify_evidence(path, lang);
     }
     if files.is_empty() {
         return (usage(lang), 2);
@@ -883,7 +923,9 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                         exit: Some(127),
                         file_sha256,
                         output_sha256: None,
-                        detail: format!("{} {}", lang.t("工具未安装", "tool not installed"), bin),
+                        // 与路由子命令同规矩：缺工具给中文一键安装命令，
+                        // 不能只报 missing 让用户自己找装法。
+                        detail: install_hint(tool(bin), lang),
                     });
                 } else {
                     let (code, out) = run_tool(bin, prefix, file, lang);
@@ -961,10 +1003,17 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
             e.tool.unwrap_or("-")
         ));
         if e.status != "pass" && !e.detail.trim().is_empty() {
-            s.push_str(&format!(
-                "      {}\n",
-                e.detail.trim().lines().next().unwrap_or("")
-            ));
+            if e.status == "missing" {
+                // 安装命令是多行的，只印首行等于没给。
+                for line in e.detail.trim().lines() {
+                    s.push_str(&format!("      {line}\n"));
+                }
+            } else {
+                s.push_str(&format!(
+                    "      {}\n",
+                    e.detail.trim().lines().next().unwrap_or("")
+                ));
+            }
         }
     }
     if let Some(p) = &evidence {
