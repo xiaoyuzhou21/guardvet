@@ -458,6 +458,13 @@ fn read_ledger_text(path: &str) -> std::io::Result<String> {
 }
 
 pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
+    verify_evidence_expect(path, lang, None)
+}
+
+/// 复核账本；expect_head 是用户锚定在账本之外的 head。哈希链本身
+/// 防中间篡改、不防截断/整本替换（删尾条后剩下的链仍自洽），只有
+/// 与外部锚定的 head 比对才能检出截断——不一致即失败退出 1。
+fn verify_evidence_expect(path: &str, lang: Lang, expect_head: Option<&str>) -> (String, i32) {
     // 先查类型再打开：FIFO//dev/zero 直接读会挂死，/dev/null 读出空账本。
     match std::fs::metadata(path) {
         Ok(m) if !m.is_file() => {
@@ -490,15 +497,38 @@ pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
         );
     };
     match verify_text(&text, lang) {
-        Ok((n, _)) => (
-            format!(
-                "{}: {} {}",
-                lang.t("证据链完整", "evidence chain intact"),
-                n,
-                lang.t("条", "records")
-            ),
-            0,
-        ),
+        Ok((n, head)) => {
+            if let Some(expected) = expect_head {
+                if expected != head {
+                    return (
+                        format!(
+                            "{}: head {} != --expect-head {}（{}）",
+                            lang.t(
+                                "证据链与外部锚定不一致，账本可能被截断/删尾条或整本替换",
+                                "evidence chain does not match the externally anchored head; the ledger may have been truncated or replaced"
+                            ),
+                            head,
+                            expected,
+                            lang.t(
+                                "链本身自洽不等于没被截断",
+                                "a self-consistent chain does not prove nothing was cut"
+                            )
+                        ),
+                        1,
+                    );
+                }
+            }
+            (
+                format!(
+                    "{}: {} {}, head {}",
+                    lang.t("证据链完整", "evidence chain intact"),
+                    n,
+                    lang.t("条", "records"),
+                    head
+                ),
+                0,
+            )
+        }
         Err(e) => e,
     }
 }
@@ -627,7 +657,7 @@ fn append_evidence(
     body: &str,
     policy: Policy,
     lang: Lang,
-) -> Result<(), (String, i32)> {
+) -> Result<String, (String, i32)> {
     let fail = |zh: &str, en: &str, code: i32| (lang.t(zh, en).to_string(), code);
     let existed = std::fs::symlink_metadata(path).is_ok();
     if existed {
@@ -693,7 +723,7 @@ fn append_evidence(
             }
         }
     }
-    let result = (|| -> Result<(), (String, i32)> {
+    let result = (|| -> Result<String, (String, i32)> {
         f.seek(SeekFrom::Start(0)).map_err(|_| {
             fail(
                 "证据账本读不了，拒绝追加，门禁不通过",
@@ -745,7 +775,7 @@ fn append_evidence(
                 }
             }
         };
-        let (line, _) = evidence_line(&prev, body);
+        let (line, head) = evidence_line(&prev, body);
         // 已有账本末尾可能没有换行：补分隔符与新记录同一次 write_all，
         // 不粘行、不留半行窗口给并发读者。
         let mut out = String::new();
@@ -768,7 +798,7 @@ fn append_evidence(
                 3,
             )
         })?;
-        Ok(())
+        Ok(head)
     })();
     let _ = f.unlock();
     result
@@ -782,6 +812,7 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
     let mut json = false;
     let mut evidence: Option<String> = None;
     let mut verify: Option<String> = None;
+    let mut expect_head: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
     // 重复选项一律报错：后者覆盖前者会让 --policy strict 被尾随的
     // report-only 静默降级、--evidence 被换账本，门禁形同虚设。
@@ -832,6 +863,25 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                     None => return (usage(lang), 2),
                 }
             }
+            "--expect-head" => {
+                if expect_head.is_some() {
+                    return dup("--expect-head");
+                }
+                i += 1;
+                match args.get(i) {
+                    Some(h) if is_hex64(h) => expect_head = Some(h.clone()),
+                    _ => {
+                        return (
+                            lang.t(
+                                "--expect-head 需要 64 位小写十六进制 head（复核输出/追加报告里的 head 原样粘贴）；未执行任何检查",
+                                "--expect-head needs the 64-char lowercase hex head (paste it verbatim from verify/append output); nothing was checked",
+                            )
+                            .to_string(),
+                            2,
+                        );
+                    }
+                }
+            }
             "--" => {
                 files.extend(args[i + 1..].iter().cloned());
                 break;
@@ -854,7 +904,17 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                 2,
             );
         }
-        return verify_evidence(path, lang);
+        return verify_evidence_expect(path, lang, expect_head.as_deref());
+    }
+    if expect_head.is_some() {
+        return (
+            lang.t(
+                "--expect-head 只能与 --verify-evidence 同给（它是复核时比对外部锚定 head 用的）；未执行任何检查",
+                "--expect-head only works with --verify-evidence (it compares the externally anchored head at verify time); nothing was checked",
+            )
+            .to_string(),
+            2,
+        );
     }
     if files.is_empty() {
         return (usage(lang), 2);
@@ -978,9 +1038,11 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
         ));
     }
     body.push_str("]}");
+    let mut evidence_head: Option<String> = None;
     if let Some(path) = &evidence {
-        if let Err(err) = append_evidence(path, &body, policy, lang) {
-            return err;
+        match append_evidence(path, &body, policy, lang) {
+            Ok(head) => evidence_head = Some(head),
+            Err(err) => return err,
         }
     }
     if json {
@@ -1018,18 +1080,28 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
     }
     if let Some(p) = &evidence {
         s.push_str(&format!(
-            "{}: {}\n",
+            "{}: {}",
             lang.t("证据已追加", "evidence appended"),
             p
         ));
+        if let Some(head) = &evidence_head {
+            s.push_str(&format!(
+                ", head {head}（{}）",
+                lang.t(
+                    "把 head 锚定到账本之外，复核时 --expect-head 比对可检出截断",
+                    "anchor this head outside the ledger; --expect-head at verify time detects truncation"
+                )
+            ));
+        }
+        s.push('\n');
     }
     (s.trim_end().to_string(), code)
 }
 
 fn usage(lang: Lang) -> String {
     lang.t(
-        "用法: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <账本>] <文件...>\n      guardvet audit --verify-evidence <账本>\n按扩展名分发: zip/tar/gz/tgz→unpackvet, docx/xlsx/pptx→sendvet, svg→svgvet, csv→mojivet；其余如实 skipped。strict 必须带 --evidence。",
-        "Usage: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <ledger>] <files...>\n       guardvet audit --verify-evidence <ledger>\nDispatch by extension: zip/tar/gz/tgz->unpackvet, docx/xlsx/pptx->sendvet, svg->svgvet, csv->mojivet; others are honestly skipped. strict requires --evidence.",
+        "用法: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <账本>] <文件...>\n      guardvet audit --verify-evidence <账本> [--expect-head <64位head>]\n按扩展名分发: zip/tar/gz/tgz→unpackvet, docx/xlsx/pptx→sendvet, svg→svgvet, csv→mojivet；其余如实 skipped。strict 必须带 --evidence。",
+        "Usage: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <ledger>] <files...>\n       guardvet audit --verify-evidence <ledger> [--expect-head <64-char head>]\nDispatch by extension: zip/tar/gz/tgz->unpackvet, docx/xlsx/pptx->sendvet, svg->svgvet, csv->mojivet; others are honestly skipped. strict requires --evidence.",
     )
     .to_string()
 }

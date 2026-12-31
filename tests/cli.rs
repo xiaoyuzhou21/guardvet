@@ -1401,3 +1401,51 @@ fn audit_tool_timeout_is_error_not_hang() {
         stdout
     );
 }
+
+/// issue #4 收尾：哈希链不防截断，靠外部锚定 head。追加/复核输出
+/// 必须带 head；--expect-head 与锚定值一致才通过，删尾条后链仍
+/// 自洽但锚定比对必须失败；格式不对/没配 --verify-evidence/重复
+/// 给出都退出 2，不静默忽略。
+#[test]
+fn audit_evidence_expect_head_detects_truncation() {
+    let dir = temp_dir("audit-expect-head");
+    let ledger = dir.join("e.jsonl");
+    let lp = ledger.to_str().unwrap();
+    for _ in 0..2 {
+        let (code, out, _) = run(&["audit", "--evidence", lp, "x.rar"]);
+        assert_eq!(code, 1, "skipped gate: {out}");
+        assert!(out.contains(", head "), "append must print head: {out}");
+    }
+    let (code, out, _) = run(&["audit", "--verify-evidence", lp]);
+    assert_eq!(code, 0, "{out}");
+    let head = out.split(", head ").nth(1).unwrap().trim().to_string();
+    assert_eq!(head.len(), 64, "{out}");
+    let (code, out, _) = run(&["audit", "--verify-evidence", lp, "--expect-head", &head]);
+    assert_eq!(code, 0, "anchored head matches: {out}");
+    // 删尾条：链仍自洽，裸复核通过，锚定比对必须失败
+    let text = std::fs::read_to_string(&ledger).unwrap();
+    let first = text.lines().next().unwrap().to_string();
+    std::fs::write(&ledger, format!("{first}\n")).unwrap();
+    let (code, out, _) = run(&["audit", "--verify-evidence", lp]);
+    assert_eq!(code, 0, "truncated chain is self-consistent: {out}");
+    let (code, out, _) = run(&["audit", "--verify-evidence", lp, "--expect-head", &head]);
+    assert_eq!(code, 1, "truncation must fail anchored verify: {out}");
+    assert!(out.contains("截断"), "{out}");
+    // 参数误用一律退出 2
+    for args in [
+        vec!["audit", "--verify-evidence", lp, "--expect-head", "xyz"],
+        vec!["audit", "--expect-head", &head, "x.rar"],
+        vec![
+            "audit",
+            "--verify-evidence",
+            lp,
+            "--expect-head",
+            &head,
+            "--expect-head",
+            &head,
+        ],
+    ] {
+        let (code, out, err) = run(&args);
+        assert_eq!(code, 2, "{args:?} must exit 2: {out} {err}");
+    }
+}

@@ -1305,7 +1305,7 @@ const MCP_TOOLS: &[McpTool] = &[
         desc_zh: "GPX 生成竖屏动画 SVG 海报（routeposter）。args 数组，如 [\"track.gpx\",\"--json\"] / [\"themes\"]。",
         desc_en: "GPX to vertical animated SVG poster (routeposter). args array, e.g. [\"track.gpx\"]." },
     McpTool { name: "audit_files", prefix: &["audit"], file_arg: false,
-        desc_zh: "跨工具统一体检（guardvet 自有编排）：按扩展名分发一批文件、统一报告、策略门禁、哈希链证据账本。args 数组，如 [\"--json\",\"a.zip\",\"b.svg\"] / [\"--verify-evidence\",\"e.jsonl\"]。",
+        desc_zh: "跨工具统一体检（guardvet 自有编排）：按扩展名分发一批文件、统一报告、策略门禁、哈希链证据账本。args 数组，如 [\"--json\",\"a.zip\",\"b.svg\"] / [\"--verify-evidence\",\"e.jsonl\",\"--expect-head\",\"<64位head>\"]（head 从追加/复核输出取、锚定在账本之外，比对可检出截断）。",
         desc_en: "Unified cross-tool audit (guardvet-native): dispatch files by extension, one report, policy gate, hash-chain evidence. args array." },
     McpTool { name: "doctor", prefix: &["doctor"], file_arg: false,
         desc_zh: "查全部 vet 工具的安装状态与版本，缺失的给出安装命令。args 可选 [\"--json\"] 返回与 CLI doctor --json 相同的 JSON；未知参数报错，不静默忽略。",
