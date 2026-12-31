@@ -57,7 +57,7 @@ guardvet is an **aggregation layer**, not a bundle: subcommands forward to the i
 | `guardvet image meta\|batch` | metamop / dragpic-studio | Image web tools (no CLI; prints where to get them) |
 | `guardvet doctor [--json]` | — | Installation status of every tool |
 | `guardvet install --list` | — | detect local agent apps (Claude Code/Codex/Cursor/Windsurf/Gemini) |
-| `guardvet install <agent> [--yes]` | — | one-click install Skill+MCP into an agent (preview/backup/uninstall) |
+| `guardvet install <agent> [--yes]` | — | one-click install Skill+MCP into an agent (preview/backup/uninstall); config merges are strictly checked: duplicate JSON keys and malformed/duplicate Codex TOML table headers or dotted-key guardvet definitions are refused untouched, and header literals inside comments/strings are never mistaken for the real table |
 | `guardvet uninstall <agent> [--skill-only|--mcp-only] [--dry-run] [--yes]` | — | remove guardvet from an agent (rollback) |
 | `guardvet mcp` | — | Single MCP server over stdio, all subcommands as tools |
 

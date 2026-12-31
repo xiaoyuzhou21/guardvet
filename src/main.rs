@@ -2113,31 +2113,325 @@ fn codex_section_text() -> String {
     )
 }
 
-/// Codex config.toml：已有 [mcp_servers.guardvet] 段则整段替换，否则追加。
-fn merge_codex_toml(existing: &str) -> String {
-    let section = codex_section_text();
-    if let Some(start) = existing.find(CODEX_SECTION) {
-        let after = &existing[start + CODEX_SECTION.len()..];
-        let end = after
-            .find("\n[")
-            .map(|i| start + CODEX_SECTION.len() + i + 1)
-            .unwrap_or(existing.len());
-        format!("{}{}{}", &existing[..start], section, &existing[end..])
-    } else if existing.trim().is_empty() {
-        section
-    } else {
-        format!("{}\n{}", existing.trim_end(), section)
+/// 解析 TOML 点式键（表头内或 `=` 左边）：裸键/基本引号键/字面引号键，
+/// 段间可有空白。解析不了返回 None（调用方按坏 TOML 拒绝）。
+fn parse_toml_dotted_key(s: &str) -> Option<Vec<String>> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut parts = Vec::new();
+    loop {
+        while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+            i += 1;
+        }
+        if i >= b.len() {
+            return None;
+        }
+        let part = if b[i] == b'"' || b[i] == b'\'' {
+            let quote = b[i];
+            i += 1;
+            let mut out = String::new();
+            loop {
+                if i >= b.len() {
+                    return None;
+                }
+                let c = b[i];
+                if c == quote {
+                    i += 1;
+                    break;
+                }
+                if quote == b'"' && c == b'\\' {
+                    // 只需认出与目标键等价的转义；其余转义按字面收下，
+                    // 比较结果不对就不会误认成 guardvet。
+                    i += 1;
+                    if i >= b.len() {
+                        return None;
+                    }
+                    match b[i] {
+                        b'n' => out.push('\n'),
+                        b't' => out.push('\t'),
+                        b'r' => out.push('\r'),
+                        other => out.push(other as char),
+                    }
+                    i += 1;
+                } else {
+                    // 按 UTF-8 逐字收，避免切坏多字节字符
+                    let ch_len = s[i..].chars().next()?.len_utf8();
+                    out.push_str(&s[i..i + ch_len]);
+                    i += ch_len;
+                }
+            }
+            out
+        } else {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-') {
+                i += 1;
+            }
+            if i == start {
+                return None;
+            }
+            s[start..i].to_string()
+        };
+        parts.push(part);
+        while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+            i += 1;
+        }
+        if i >= b.len() {
+            return Some(parts);
+        }
+        if b[i] != b'.' {
+            return None;
+        }
+        i += 1;
     }
 }
 
-fn remove_codex_toml(existing: &str) -> Option<String> {
-    let start = existing.find(CODEX_SECTION)?;
-    let after = &existing[start + CODEX_SECTION.len()..];
-    let end = after
-        .find("\n[")
-        .map(|i| start + CODEX_SECTION.len() + i + 1)
-        .unwrap_or(existing.len());
-    Some(format!("{}{}", &existing[..start], &existing[end..]))
+/// 扫描一行对括号深度与多行字符串状态的影响。字符串/注释里的
+/// 括号不计数。返回 Err 表示单行字符串未闭合等明显坏 TOML。
+fn toml_line_scan(line: &str, depth: &mut i32, ml: &mut Option<&'static str>) -> Result<(), ()> {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if let Some(delim) = *ml {
+            if line[i..].starts_with(delim) {
+                *ml = None;
+                i += delim.len();
+            } else {
+                i += line[i..].chars().next().map_or(1, |c| c.len_utf8());
+            }
+            continue;
+        }
+        match b[i] {
+            b'#' => break,
+            b'"' | b'\'' => {
+                let quote = b[i];
+                let triple = if quote == b'"' { "\"\"\"" } else { "'''" };
+                if line[i..].starts_with(triple) {
+                    *ml = Some(if quote == b'"' { "\"\"\"" } else { "'''" });
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                loop {
+                    if i >= b.len() {
+                        return Err(());
+                    }
+                    if quote == b'"' && b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'[' | b'{' => {
+                *depth += 1;
+                i += 1;
+            }
+            b']' | b'}' => {
+                *depth -= 1;
+                if *depth < 0 {
+                    return Err(());
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+struct CodexTomlScan {
+    /// [mcp_servers.guardvet] 主段字节范围（表头行首到下一表头行首）
+    main: Option<(usize, usize)>,
+    /// [mcp_servers.guardvet.*] 子表字节范围
+    subtables: Vec<(usize, usize)>,
+}
+
+/// 按行识别 Codex config.toml 的表头（#2）：注释/字符串里的
+/// `[mcp_servers.guardvet]` 字面量不当表头；带空格/引号的表头
+/// 照样认出（替换而不是再追加一份重复表）；重复表头、点式键/
+/// 内联表定义 guardvet、明显坏 TOML（表头残缺、无 `=` 的行、
+/// 括号不平衡、字符串未闭合）一律 Err，调用方拒绝且不动文件，
+/// 不报假成功。只校验结构骨架，不冒充完整 TOML 解析器。
+fn scan_codex_toml(existing: &str) -> Result<CodexTomlScan, ()> {
+    // 先切行（保留字节偏移）
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut off = 0;
+    for part in existing.split_inclusive('\n') {
+        lines.push((off, part.trim_end_matches(['\n', '\r'])));
+        off += part.len();
+    }
+    if existing.is_empty() {
+        lines.clear();
+    }
+
+    let mut main_start: Option<usize> = None;
+    let mut sub_starts: Vec<usize> = Vec::new();
+    let mut header_starts: Vec<usize> = Vec::new();
+    let mut current_table: Vec<String> = Vec::new();
+    let mut depth: i32 = 0;
+    let mut ml: Option<&'static str> = None;
+
+    for (line_off, line) in &lines {
+        let at_top = depth == 0 && ml.is_none();
+        let trimmed = line.trim_start();
+        if at_top && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if trimmed.starts_with('[') {
+                // 表头行：[path] 或 [[path]]，其后只许空白/注释
+                let array = trimmed.starts_with("[[");
+                let open = if array { 2 } else { 1 };
+                let close_pat = if array { "]]" } else { "]" };
+                // 表头内引号键可含 ]，逐字找闭合：简化为找最后一个
+                // 闭合符且其后只剩空白/注释
+                let mut close: Option<usize> = None;
+                for (idx, _) in trimmed.char_indices().skip(open) {
+                    if trimmed[idx..].starts_with(close_pat) {
+                        let rest = trimmed[idx + close_pat.len()..].trim_start();
+                        if rest.is_empty() || rest.starts_with('#') {
+                            close = Some(idx);
+                        }
+                    }
+                }
+                let close = close.ok_or(())?;
+                let path = parse_toml_dotted_key(&trimmed[open..close]).ok_or(())?;
+                header_starts.push(*line_off);
+                let is_guardvet =
+                    path.len() >= 2 && path[0] == "mcp_servers" && path[1] == "guardvet";
+                if is_guardvet && array {
+                    // [[mcp_servers.guardvet]] 与普通表冲突，拒绝
+                    return Err(());
+                }
+                if is_guardvet && path.len() == 2 {
+                    if main_start.is_some() {
+                        return Err(()); // 重复表头，拒绝
+                    }
+                    main_start = Some(*line_off);
+                } else if is_guardvet {
+                    sub_starts.push(*line_off);
+                }
+                current_table = path;
+            } else {
+                // 键值行：必须有 `=`（在字符串外）
+                let eq = {
+                    let b = trimmed.as_bytes();
+                    let mut i = 0;
+                    let mut found = None;
+                    while i < b.len() {
+                        match b[i] {
+                            b'#' => break,
+                            b'"' | b'\'' => {
+                                let quote = b[i];
+                                i += 1;
+                                while i < b.len() && b[i] != quote {
+                                    if quote == b'"' && b[i] == b'\\' {
+                                        i += 1;
+                                    }
+                                    i += 1;
+                                }
+                                i += 1;
+                            }
+                            b'=' => {
+                                found = Some(i);
+                                break;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    found
+                }
+                .ok_or(())?;
+                let key = parse_toml_dotted_key(trimmed[..eq].trim_end()).ok_or(())?;
+                let value = &trimmed[eq + 1..];
+                // 点式键/内联表定义 guardvet：追加或删除表段都会
+                // 造重复定义或漏删，拒绝并让用户手动处理
+                let full: Vec<&str> = current_table
+                    .iter()
+                    .map(|s| s.as_str())
+                    .chain(key.iter().map(|s| s.as_str()))
+                    .collect();
+                // 从更浅的表用点式键伸进 guardvet 才算冲突定义；
+                // 已在 [mcp_servers.guardvet]（或其子表）内的普通键正常
+                if current_table.len() < 2
+                    && full.len() >= 2
+                    && full[0] == "mcp_servers"
+                    && full[1] == "guardvet"
+                {
+                    return Err(());
+                }
+                // 顶层点式键建的 mcp_servers 表不能再用表头扩展；
+                // 内联表同理（追加 [mcp_servers.guardvet] 会成坏 TOML）
+                if current_table.is_empty() && key.len() >= 2 && key[0] == "mcp_servers" {
+                    return Err(());
+                }
+                if full.len() == 1 && full[0] == "mcp_servers" {
+                    // mcp_servers = { ... } 内联表不可扩展，一律拒绝
+                    let _ = value;
+                    return Err(());
+                }
+            }
+        }
+        toml_line_scan(line, &mut depth, &mut ml)?;
+    }
+    if depth != 0 || ml.is_some() {
+        return Err(());
+    }
+
+    let section_end = |start: usize| -> usize {
+        header_starts
+            .iter()
+            .copied()
+            .filter(|h| *h > start)
+            .min()
+            .unwrap_or(existing.len())
+    };
+    Ok(CodexTomlScan {
+        main: main_start.map(|s| (s, section_end(s))),
+        subtables: sub_starts.iter().map(|s| (*s, section_end(*s))).collect(),
+    })
+}
+
+/// Codex config.toml：已有 [mcp_servers.guardvet] 段则整段替换
+/// （子表如 .env 保留），否则追加。结构有问题返回 Err。
+fn merge_codex_toml(existing: &str) -> Result<String, ()> {
+    let scan = scan_codex_toml(existing)?;
+    let section = codex_section_text();
+    if let Some((start, end)) = scan.main {
+        Ok(format!(
+            "{}{}{}",
+            &existing[..start],
+            section,
+            &existing[end..]
+        ))
+    } else if existing.trim().is_empty() {
+        Ok(section)
+    } else {
+        Ok(format!("{}\n\n{}", existing.trim_end(), section))
+    }
+}
+
+/// 删除 guardvet 主段及其子表；没有条目返回 Ok(None)，
+/// 结构有问题返回 Err（绝不报「无条目」假成功）。
+fn remove_codex_toml(existing: &str) -> Result<Option<String>, ()> {
+    let scan = scan_codex_toml(existing)?;
+    let mut ranges: Vec<(usize, usize)> = scan.subtables;
+    if let Some(main) = scan.main {
+        ranges.push(main);
+    }
+    if ranges.is_empty() {
+        return Ok(None);
+    }
+    ranges.sort_unstable();
+    let mut out = String::new();
+    let mut pos = 0;
+    for (start, end) in ranges {
+        out.push_str(&existing[pos..start]);
+        pos = end;
+    }
+    out.push_str(&existing[pos..]);
+    Ok(Some(out))
 }
 
 fn backup_stamp() -> String {
@@ -2280,28 +2574,41 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
             }
         };
         let merged = if a.mcp_kind == "codex-toml" {
-            Ok(merge_codex_toml(&existing))
+            merge_codex_toml(&existing)
         } else {
-            merge_mcp_json(&existing)
+            merge_mcp_json(&existing).map_err(|_| ())
         };
         match merged {
             Ok(text) => Some(text),
             Err(_) => {
-                eprintln!(
-                    "{}",
-                    lang.t(
-                        &format!(
-                            "{} 的 MCP 配置 {} 不是合法 JSON 对象（或含重复键），拒绝覆盖。请先修好它再重试（guardvet 没动任何文件）。",
-                            a.name,
-                            mcp_path.display()
-                        ),
-                        &format!(
-                            "{}'s MCP config {} is not a valid JSON object (or has duplicate keys); refusing to overwrite. Fix it first (guardvet changed nothing).",
-                            a.name,
-                            mcp_path.display()
+                let (zh, en) = if a.mcp_kind == "codex-toml" {
+                    (
+                            format!(
+                                "{} 的 MCP 配置 {} 的 TOML 结构有问题（表头残缺/重复表/括号不平衡，或 guardvet 用点式键/内联表定义），拒绝覆盖。请先修好它或手动处理 guardvet 条目再重试（guardvet 没动任何文件）。",
+                                a.name,
+                                mcp_path.display()
+                            ),
+                            format!(
+                                "{}'s MCP config {} has a TOML structure problem (malformed or duplicate table header, unbalanced brackets, or guardvet defined via dotted key / inline table); refusing to overwrite. Fix it or handle the guardvet entry manually first (guardvet changed nothing).",
+                                a.name,
+                                mcp_path.display()
+                            )
                         )
-                    )
-                );
+                } else {
+                    (
+                            format!(
+                                "{} 的 MCP 配置 {} 不是合法 JSON 对象（或含重复键），拒绝覆盖。请先修好它再重试（guardvet 没动任何文件）。",
+                                a.name,
+                                mcp_path.display()
+                            ),
+                            format!(
+                                "{}'s MCP config {} is not a valid JSON object (or has duplicate keys); refusing to overwrite. Fix it first (guardvet changed nothing).",
+                                a.name,
+                                mcp_path.display()
+                            )
+                        )
+                };
+                eprintln!("{}", lang.t(&zh, &en));
                 return 1;
             }
         }
@@ -2481,21 +2788,29 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
         match read_existing(&mcp_path) {
             Ok(None) => None,
             Ok(Some(existing)) => {
-                if a.mcp_kind == "codex-toml" {
+                let removed = if a.mcp_kind == "codex-toml" {
                     remove_codex_toml(&existing)
                 } else {
-                    match remove_mcp_json(&existing) {
-                        Ok(v) => v,
-                        Err(_) => {
-                            eprintln!(
-                                "{}",
+                    remove_mcp_json(&existing).map_err(|_| ())
+                };
+                match removed {
+                    Ok(v) => v,
+                    Err(_) => {
+                        eprintln!(
+                            "{}",
+                            if a.mcp_kind == "codex-toml" {
+                                lang.t(
+                                    "MCP 配置的 TOML 结构有问题（表头残缺/重复表/括号不平衡，或 guardvet 用点式键/内联表定义），未动任何文件；请手动处理 guardvet 条目。",
+                                    "MCP config has a TOML structure problem (malformed or duplicate table header, unbalanced brackets, or guardvet defined via dotted key / inline table); nothing was changed — handle the guardvet entry manually."
+                                )
+                            } else {
                                 lang.t(
                                     "MCP 配置不是合法 JSON（或含重复键），未动任何文件。",
                                     "MCP config is not valid JSON (or has duplicate keys); nothing was changed."
                                 )
-                            );
-                            return 1;
-                        }
+                            }
+                        );
+                        return 1;
                     }
                 }
             }
@@ -3170,15 +3485,84 @@ mod tests {
     #[test]
     fn install_codex_toml_roundtrip() {
         let existing = "model = \"gpt-x\"\n\n[mcp_servers.other]\ncommand = \"y\"\n";
-        let merged = merge_codex_toml(existing);
+        let merged = merge_codex_toml(existing).unwrap();
         assert!(merged.contains("model = \"gpt-x\""));
         assert!(merged.contains(CODEX_SECTION));
         // 重复合并只替换不叠加
-        let merged2 = merge_codex_toml(&merged);
+        let merged2 = merge_codex_toml(&merged).unwrap();
         assert_eq!(merged2.matches(CODEX_SECTION).count(), 1);
-        let removed = remove_codex_toml(&merged2).unwrap();
+        let removed = remove_codex_toml(&merged2).unwrap().unwrap();
         assert!(!removed.contains("guardvet"));
         assert!(removed.contains("[mcp_servers.other]"));
+    }
+
+    #[test]
+    fn install_codex_toml_header_recognition() {
+        // 注释/字符串里的字面量不当表头：合并应追加真段、注释行保留；
+        // 卸载不能删注释行冒充删了条目
+        let commented = "# [mcp_servers.guardvet] 以前手动加过\nmodel = \"x\"\nnote = \"[mcp_servers.guardvet]\"\n";
+        let merged = merge_codex_toml(commented).unwrap();
+        assert!(merged.contains("# [mcp_servers.guardvet] 以前手动加过"));
+        assert_eq!(merged.matches(CODEX_SECTION).count(), 3); // 注释+字符串+真段
+        let removed = remove_codex_toml(&merged).unwrap().unwrap();
+        assert!(removed.contains("# [mcp_servers.guardvet] 以前手动加过"));
+        assert!(removed.contains("note = \"[mcp_servers.guardvet]\""));
+        assert!(!removed.contains("args = [\"mcp\"]"));
+        // 只有注释时卸载报无条目，不动注释
+        assert!(remove_codex_toml(commented).unwrap().is_none());
+
+        // 带空格/引号表头照样认出并替换，不生成重复表
+        for variant in [
+            "[ mcp_servers . guardvet ]\ncommand = \"old\"\n",
+            "[\"mcp_servers\".'guardvet']\ncommand = \"old\"\n",
+            "  [mcp_servers.guardvet] # 注释\ncommand = \"old\"\n",
+        ] {
+            let merged = merge_codex_toml(variant).unwrap();
+            assert_eq!(merged.matches(CODEX_SECTION).count(), 1, "{}", merged);
+            assert!(!merged.contains("\"old\""), "{}", merged);
+            let removed = remove_codex_toml(variant).unwrap().unwrap();
+            assert!(!removed.contains("guardvet"), "{}", removed);
+        }
+
+        // 子表：合并保留 .env，卸载主段+子表一起删
+        let with_env = "[mcp_servers.guardvet]\ncommand = \"old\"\n\n[mcp_servers.guardvet.env]\nFOO = \"bar\"\n\n[mcp_servers.other]\ncommand = \"y\"\n";
+        let merged = merge_codex_toml(with_env).unwrap();
+        assert!(merged.contains("[mcp_servers.guardvet.env]"));
+        assert!(merged.contains("FOO = \"bar\""));
+        let removed = remove_codex_toml(with_env).unwrap().unwrap();
+        assert!(!removed.contains("guardvet"), "{}", removed);
+        assert!(removed.contains("[mcp_servers.other]"));
+
+        // 多行字符串/数组里的表头字面量不当表头
+        let ml = "prompt = \"\"\"\n中文说明\n[mcp_servers.guardvet]\n\"\"\"\nlist = [\n  \"[mcp_servers.guardvet]\",\n]\n";
+        let merged = merge_codex_toml(ml).unwrap();
+        assert!(merged.contains("prompt = \"\"\""));
+        assert_eq!(merged.matches(CODEX_SECTION).count(), 3);
+    }
+
+    #[test]
+    fn install_codex_toml_rejects_unsafe() {
+        // 重复表头/点式键/内联表/坏结构：合并与卸载都拒绝，不假成功
+        for bad in [
+            "[mcp_servers.guardvet]\ncommand = \"a\"\n[mcp_servers.guardvet]\ncommand = \"b\"\n",
+            "mcp_servers.guardvet = { command = \"x\" }\n",
+            "[mcp_servers]\nguardvet = { command = \"x\" }\n",
+            "[mcp_servers]\nguardvet.command = \"x\"\n",
+            "mcp_servers = { guardvet = { command = \"x\" } }\n",
+            "mcp_servers = { other = { command = \"y\" } }\n",
+            "mcp_servers.other.command = \"y\"\n",
+            "[[mcp_servers.guardvet]]\ncommand = \"x\"\n",
+            "[mcp_servers.guardvet\ncommand = \"x\"\n",
+            "this is not toml\n",
+            "list = [\n  1,\n",
+            "s = \"unterminated\n",
+        ] {
+            assert!(merge_codex_toml(bad).is_err(), "merge {}", bad);
+            assert!(remove_codex_toml(bad).is_err(), "remove {}", bad);
+        }
+        // 无关配置里字符串含 guardvet 不误拒
+        let ok = "other = { command = \"guardvet\" }\n[mcp_servers.other]\ncommand = \"y\"\n";
+        assert!(merge_codex_toml(ok).is_ok());
     }
 
     #[test]

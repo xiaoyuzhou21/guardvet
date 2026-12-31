@@ -57,7 +57,7 @@ guardvet 是**聚合层**，不是把所有工具塞进一个二进制：子命�
 | `guardvet image meta\|batch` | metamop / dragpic-studio | 图像网页工具入口（无 CLI，给获取地址） |
 | `guardvet doctor [--json]` | — | 查全部工具安装状态，缺失给安装命令 |
 | `guardvet install --list` | — | 探测本机 agent app（Claude Code/Codex/Cursor/Windsurf/Gemini） |
-| `guardvet install <agent> [--yes]` | — | 一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载） |
+| `guardvet install <agent> [--yes]` | — | 一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载）；合并配置严格校验：JSON 重复键、Codex TOML 表头残缺/重复表/点式键定义 guardvet 一律拒绝且不动文件，注释/字符串里的表头字面量不误认 |
 | `guardvet uninstall <agent> [--skill-only|--mcp-only] [--dry-run] [--yes]` | — | 从指定 agent 卸载 guardvet（回滚） |
 | `guardvet mcp` | — | 单 MCP 服务器（stdio），全部子命令聚合为工具 |
 
