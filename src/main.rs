@@ -1337,6 +1337,17 @@ fn mcp_tools_list(lang: Lang) -> String {
     s
 }
 
+/// MCP 工具结果统一以 `[exit N]` 结尾（docs/mcp.md 的承诺）：
+/// N 与对应 CLI 子命令的退出码一致（doctor 缺工具 1、参数错 2、
+/// 工具缺失 127、audit 原样透传），agent 只需一套解析规则。
+fn with_exit(mut text: String, code: i32) -> String {
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!("[exit {}]", code));
+    text
+}
+
 /// MCP 调用一个工具：捕获输出，返回 (文本, is_error)。
 fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
     let Some(t) = MCP_TOOLS.iter().find(|t| t.name == name) else {
@@ -1355,14 +1366,13 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
         // 参数类型不对就明确报错，绝不静默丢弃后拿残缺参数去跑工具
         // （那会查错文件/漏参数还报成功）。
         let bad = |what: &str| -> (String, bool) {
-            (
-                lang.t(
+            let text = lang
+                .t(
                     &format!("参数类型错误：{}；未执行任何工具。", what),
                     &format!("Invalid argument type: {}; no tool was run.", what),
                 )
-                .to_string(),
-                true,
-            )
+                .to_string();
+            (with_exit(text, 2), true)
         };
         if !matches!(a, Json::Obj(_)) {
             return bad("arguments 必须是对象 / arguments must be an object");
@@ -1410,7 +1420,7 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
     match name {
         "audit_files" => {
             let (out, code) = audit::execute(&extra, lang);
-            return (out, code != 0);
+            return (with_exit(out, code), code != 0);
         }
         "doctor" => {
             // 与 CLI 一致：只认无参数或 --json，未知参数明确报错，
@@ -1419,8 +1429,8 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
                 [] => false,
                 [a] if a == "--json" => true,
                 _ => {
-                    return (
-                        lang.t(
+                    let text = lang
+                        .t(
                             &format!(
                                 "未知参数 `{}`：doctor 只接受无参数或 [\"--json\"]；未执行。",
                                 extra.join(" ")
@@ -1430,15 +1440,15 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
                                 extra.join(" ")
                             ),
                         )
-                        .to_string(),
-                        true,
-                    )
+                        .to_string();
+                    return (with_exit(text, 2), true);
                 }
             };
             let rows = doctor_rows(lang);
             let missing = rows.iter().filter(|r| !r.found).count();
+            let code = if missing == 0 { 0 } else { 1 };
             if json {
-                return (doctor_json(&rows, missing), missing > 0);
+                return (with_exit(doctor_json(&rows, missing), code), missing > 0);
             }
             let mut text = String::new();
             for r in &rows {
@@ -1454,7 +1464,7 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
                     text.push('\n');
                 }
             }
-            return (text, missing > 0);
+            return (with_exit(text, code), missing > 0);
         }
         "image_guide" => {
             // 与 CLI image 一致：meta/batch 只回对应一段，未知子命令
@@ -1463,8 +1473,8 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
                 [] => None,
                 [a] => Some(a.as_str()),
                 _ => {
-                    return (
-                        lang.t(
+                    let text = lang
+                        .t(
                             &format!(
                                 "参数过多 `{}`：image_guide 只接受 []、[\"meta\"] 或 [\"batch\"]；未执行。",
                                 extra.join(" ")
@@ -1474,14 +1484,13 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
                                 extra.join(" ")
                             ),
                         )
-                        .to_string(),
-                        true,
-                    )
+                        .to_string();
+                    return (with_exit(text, 2), true);
                 }
             };
             return match image_guide_text(what, lang) {
-                Ok(text) => (text, false),
-                Err(e) => (e, true),
+                Ok(text) => (with_exit(text, 0), false),
+                Err(e) => (with_exit(e, 2), true),
             };
         }
         "course" => {
@@ -1493,7 +1502,10 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
                                 Some(py) => (py, vec![p.display().to_string()]),
                                 None => {
                                     return (
-                                        "python3 not found on PATH".to_string(),
+                                        with_exit(
+                                            "python3 not found on PATH".to_string(),
+                                            127,
+                                        ),
                                         true,
                                     )
                                 }
@@ -1505,11 +1517,14 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
                     run_capture(&prog, &argv, lang)
                 }
                 None => (
-                    lang.t(
-                        "未找到 coursevet Skill。安装：curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh",
-                        "coursevet Skill not found. Install: curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh",
-                    )
-                    .to_string(),
+                    with_exit(
+                        lang.t(
+                            "未找到 coursevet Skill。安装：curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh",
+                            "coursevet Skill not found. Install: curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh",
+                        )
+                        .to_string(),
+                        127,
+                    ),
                     true,
                 ),
             };
@@ -1520,11 +1535,11 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
     full.extend(extra);
     let iv = match route(&full) {
         Ok(iv) => iv,
-        Err(()) => return ("internal routing error".to_string(), true),
+        Err(()) => return (with_exit("internal routing error".to_string(), 2), true),
     };
     let tool_info = tool(iv.bin);
     let Some(path) = locate(iv.bin) else {
-        return (install_hint(tool_info, lang), true);
+        return (with_exit(install_hint(tool_info, lang), 127), true);
     };
     let mut argv = iv.argv.clone();
     if tool_info.lang_forward {
@@ -1541,7 +1556,7 @@ const MCP_CAPTURE_CAP: usize = 200_000;
 fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
     let cap = match run_captured(prog, argv, MCP_CAPTURE_CAP) {
         Ok(c) => c,
-        Err(e) => return (format!("{}: {}", prog.display(), e), true),
+        Err(e) => return (with_exit(format!("{}: {}", prog.display(), e), 127), true),
     };
     let mut text = String::from_utf8_lossy(&cap.stdout).into_owned();
     let err = String::from_utf8_lossy(&cap.stderr);
@@ -1581,8 +1596,7 @@ fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
             "\n...(tool exited but a descendant still holds the output pipe; output above may be incomplete)",
         ));
     }
-    text.push_str(&format!("\n[exit {}]", cap.code));
-    (text, cap.code != 0 || cap.pipe_held)
+    (with_exit(text, cap.code), cap.code != 0 || cap.pipe_held)
 }
 
 fn rpc_result(id: &Json, result_json: &str) -> String {

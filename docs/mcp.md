@@ -120,7 +120,7 @@ check 类传 `file` 路径（可再用 `args` 追加参数）；其余传 `args`
 数组原样转发。未知/重复参数键直接报错不执行（拼错参数名不会被
 静默忽略）；`params` 层未知/重复键同样回 `-32602` 不执行
 （`_meta` 放行），无 `id` 的通知永不执行、永不回复，未知工具
-回 `-32602`。返回文本末尾有 `[exit N]`；`isError=true` 先读
+回 `-32602`。返回文本末尾统一有 `[exit N]`（全部 15 个工具一致，含 `doctor`/`image_guide`/`audit_files` 与工具缺失路径；N 与对应 CLI 退出码一致：doctor 缺工具 1、参数错 2、工具缺失 127、audit 与转发工具原样透传）；`isError=true` 先读
 文本——真发现和工具未装都会是 error，靠文本区分。跑工具默认
 300 秒超时（环境变量 `GUARDVET_TOOL_TIMEOUT_SECS` 可调，1–86400）：
 超时杀掉直接子进程并报 `[exit 124]`（后代进程可能仍在运行），
@@ -132,8 +132,10 @@ an `args` array passed through verbatim. Unknown or duplicate
 argument keys are rejected without running anything; the same holds
 for unknown/duplicate `params` keys (`-32602`, `_meta` allowed),
 notifications without an `id` are never executed or answered, and
-unknown tools return `-32602`. Replies end with
-`[exit N]`; on `isError=true` read the text — findings and missing
+unknown tools return `-32602`. Replies uniformly end with `[exit N]` (all 15 tools, including
+`doctor`/`image_guide`/`audit_files` and missing-tool paths; N matches
+the CLI exit code: doctor missing tools 1, bad args 2, missing tool
+127, audit/forwarded tools verbatim); on `isError=true` read the text — findings and missing
 tools both surface as errors. Tool runs time out after 300s by
 default (`GUARDVET_TOOL_TIMEOUT_SECS`, 1–86400): the direct child
 is killed and `[exit 124]` reported (descendants may still run),

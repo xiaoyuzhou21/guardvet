@@ -657,6 +657,8 @@ fn mcp_doctor_and_image_guide_strict_args() {
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"image_guide","arguments":{"args":["meta","batch"]}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"doctor","arguments":{"args":["--jsoon"]}}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"doctor","arguments":{"args":["--json"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"check_archive","arguments":{"file":"x.zip"}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"audit_files","arguments":{"args":[]}}}"#,
         ] {
             writeln!(stdin, "{}", line).unwrap();
         }
@@ -665,7 +667,7 @@ fn mcp_doctor_and_image_guide_strict_args() {
     assert_eq!(out.status.code(), Some(0), "mcp server crashed");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 5, "one reply per request: {}", stdout);
+    assert_eq!(lines.len(), 7, "one reply per request: {}", stdout);
     assert!(
         lines[0].contains("\"isError\":true") && lines[0].contains("未知子命令"),
         "bogus image subcommand must error: {}",
@@ -694,6 +696,17 @@ fn mcp_doctor_and_image_guide_strict_args() {
         "doctor --json must return the CLI JSON structure: {}",
         lines[4]
     );
+    // 全部 MCP 工具结果统一以 [exit N] 结尾，N 与 CLI 退出码一致
+    // （#3 剩余项：doctor/image_guide 此前不带，agent 解析规则不一）
+    for (i, code) in [(0, 2), (1, 0), (2, 2), (3, 2), (4, 1), (5, 127), (6, 2)] {
+        assert!(
+            lines[i].contains(&format!("[exit {}]", code)),
+            "reply {} must end with [exit {}]: {}",
+            i,
+            code,
+            lines[i]
+        );
+    }
 }
 
 /// doctor/image/mcp 的未知参数是用法错误（退出 2），不静默忽略

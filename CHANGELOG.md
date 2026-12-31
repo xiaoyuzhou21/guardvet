@@ -1,3 +1,8 @@
+## v0.5.9 — 2026-12-31
+
+- 修复 #3 最后一项（MCP `[exit N]` 一致性）：全部 15 个 MCP 工具的结果文本现在统一以 `[exit N]` 结尾，此前只有转发外部工具的路径带，`doctor`/`image_guide`/`audit_files`、工具缺失、参数错误等路径不带，与 docs/mcp.md 宣称不符、agent 要两套解析。N 与对应 CLI 子命令退出码一致：doctor 缺工具 `[exit 1]`、参数错 `[exit 2]`、工具缺失（含 coursevet Skill/python 缺失）`[exit 127]`、audit 原样透传其退出码。`doctor --json`/`audit --json` 经 MCP 返回时 JSON 后同样跟 `[exit N]`（与转发工具 `--json` 既有行为一致），CLI 的 `--json` 输出不变、仍是纯 JSON。至此 #3 全部子项修完。
+- Fix the last #3 item (MCP `[exit N]` consistency): every one of the 15 MCP tools now ends its result text with `[exit N]`. Previously only forwarded-tool paths carried it; `doctor`/`image_guide`/`audit_files`, missing-tool and bad-argument paths did not, contradicting docs/mcp.md and forcing agents to parse two ways. N matches the corresponding CLI exit code: doctor with missing tools `[exit 1]`, bad arguments `[exit 2]`, missing tool (including the coursevet Skill / python) `[exit 127]`, audit passes its code through verbatim. `doctor --json`/`audit --json` via MCP likewise carry `[exit N]` after the JSON (same as forwarded tools with `--json` already did); CLI `--json` output is unchanged pure JSON. This completes all #3 items.
+
 ## v0.5.8 — 2026-12-31
 
 - 修复 #3 剩余子项（MCP/audit 子进程无超时）：MCP 工具调用与 `audit` 分发跑外部工具现在带 300 秒超时（环境变量 `GUARDVET_TOOL_TIMEOUT_SECS` 可调，1–86400 的整数，非法值回默认、不允许关掉超时）。此前工具挂死会让 MCP 服务器与 audit 门禁无限等。超时杀掉直接子进程：MCP 返回已捕获输出 + 超时说明 + `[exit 124]`、`isError=true`，后续请求照答；audit 记 `error`/`exit 124`，门禁不通过。只杀直接子进程、不杀进程组，后代可能仍在运行，说明里明示。工具已退出但孙进程仍占输出管道时，此前会无限等读线程；现在 2 秒宽限后返回已捕获输出并明示可能不完整（MCP `isError=true`，audit 退出码如实保留但状态记 `error` 不算 pass）。直接转发子命令不设超时，参数与退出码仍原样透传。#3 仍剩 doctor/image_guide/audit_files 与工具缺失路径的 `[exit N]` 文档一致性一项。
