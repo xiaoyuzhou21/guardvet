@@ -1,3 +1,8 @@
+## v0.5.14 — 2027-01-01
+
+- 修复 v0.5.13 新增的管道关闭回归测试在 Windows 上无法启动：4000 个文件参数超过 Windows 命令行长度上限，CI 三平台中的 Windows 红、GitHub Release 因此没发出来（crates.io 的 v0.5.13 已发布，功能代码无误）。测试改为 600 个长文件名，报告仍超过管道缓冲、参数总长在上限内。本版功能与 v0.5.13 相同，只修测试。
+- Fix the pipe-close regression test added in v0.5.13 failing to even spawn on Windows: 4000 file arguments exceeded the Windows command-line length limit, turning Windows CI red and blocking the GitHub Release (crates.io v0.5.13 was already published; the shipped code was fine). The test now uses 600 long filenames — the report still exceeds the pipe buffer while total argument length stays within the limit. Functionally identical to v0.5.13; test-only fix.
+
 ## v0.5.13 — 2027-01-01
 
 - 修复输出管道提前关闭时的崩溃：`guardvet doctor | head -1`、agent 只读首行就关掉 stdout 等场景下，此前 println! 写已关闭管道触发 panic、本包 panic=abort 直接崩溃退出 134 并打印 panic 信息。现在全部输出改走忽略写错误的宏：管道被关安静结束，退出码仍是命令本身的语义码（如 doctor 有缺失仍退出 1）。顺带修正 `guardvet check`/`guardvet make` 缺或写错二级子命令时误报「未知子命令 `check`」——现在直接给用法（check archive|office|svg|csv、make diorama|poster），退出码仍为 2。

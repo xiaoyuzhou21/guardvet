@@ -1468,9 +1468,12 @@ fn check_make_missing_subcommand_shows_usage_not_unknown() {
 /// 直接退出 134 并打印 panic 信息。
 #[test]
 fn closed_stdout_pipe_no_panic_keeps_exit_code() {
-    // 4000 个 skipped 条目的 JSON 报告远超管道缓冲，写入必然撞上
-    // 已关闭的读端。skipped 不算通过，standard 策略退出码应为 1。
-    let files: Vec<String> = (0..4000).map(|i| format!("nope-{i}.txt")).collect();
+    // 600 个长名 skipped 条目的 JSON 报告（约 95KB）超过管道缓冲，
+    // 写入必然撞上已关闭的读端；参数总长控制在 Windows 命令行
+    // 上限（32767 字符）之内。skipped 不算通过，退出码应为 1。
+    let files: Vec<String> = (0..600)
+        .map(|i| format!("nope-{i:04}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt"))
+        .collect();
     let mut child = guardvet()
         .arg("audit")
         .arg("--json")
