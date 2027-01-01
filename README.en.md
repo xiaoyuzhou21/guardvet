@@ -61,7 +61,7 @@ guardvet is an **aggregation layer**, not a bundle: subcommands forward to the i
 | `guardvet uninstall <agent> [--skill-only|--mcp-only] [--dry-run] [--yes]` | — | remove guardvet from an agent (rollback) |
 | `guardvet mcp` | — | Single MCP server over stdio, all subcommands as tools |
 
-All arguments except `--lang zh|en` (any position before `--`, default Chinese; the language is forwarded to every CLI tool, coursevet Skill excepted) pass through verbatim, and everything after `--` is passed to the underlying tool untouched; see each tool's own `--help` for its flags and exit codes. Exit codes are the target tool's own; 127 = tool not installed, 2 = usage error, `doctor` exits 1 when something is missing.
+All arguments except `--lang zh|en` (any position before `--`, default Chinese; the language is forwarded to every CLI tool, coursevet Skill excepted) pass through verbatim, and everything after `--` is passed to the underlying tool untouched; see each tool's own `--help` for its flags and exit codes. Exit codes are the target tool's own; 127 = tool not installed, 2 = usage error, `doctor` exits 1 when something is missing. Closing the output pipe early (e.g. `guardvet doctor | head -1`) no longer crashes; the exit code stays the command's own.
 
 Flagships keep their own repos: [pipefit](https://github.com/xiaoyuzhou21/pipefit) (all-in mainline; descfit merged into pipefit describe), [unpackvet](https://github.com/xiaoyuzhou21/unpackvet), [ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub) — also reachable via guardvet subcommands. enclofit is a hardware toy, cut off from this brand. sendvet / allowvet are in maintenance mode, still usable.
 

@@ -1,6 +1,6 @@
 [package]
 name = "guardvet-app"
-version = "0.5.12"
+version = "0.5.13"
 edition = "2021"
 description = "guardvet 桌面版：拖文件进来，按扩展名自动分发给 vet 系工具只读体检（聚合入口，不内嵌各工具）"
 license = "MIT"

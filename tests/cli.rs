@@ -1449,3 +1449,39 @@ fn audit_evidence_expect_head_detects_truncation() {
         assert_eq!(code, 2, "{args:?} must exit 2: {out} {err}");
     }
 }
+
+#[test]
+fn check_make_missing_subcommand_shows_usage_not_unknown() {
+    for args in [&["check"][..], &["check", "bogus"][..], &["make"][..]] {
+        let (code, _, err) = run(args);
+        assert_eq!(code, 2, "{args:?}");
+        assert!(err.contains("用法: guardvet"), "{args:?}: {err}");
+        assert!(!err.contains("未知子命令"), "{args:?}: {err}");
+    }
+    let (code, _, err) = run(&["boguscmd"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("未知子命令"), "{err}");
+}
+
+/// 管道提前关闭（`| head -1`）不能 panic 崩溃：写失败安静忽略，
+/// 退出码仍是命令本身的语义码。此前 println! panic + panic=abort
+/// 直接退出 134 并打印 panic 信息。
+#[test]
+fn closed_stdout_pipe_no_panic_keeps_exit_code() {
+    // 4000 个 skipped 条目的 JSON 报告远超管道缓冲，写入必然撞上
+    // 已关闭的读端。skipped 不算通过，standard 策略退出码应为 1。
+    let files: Vec<String> = (0..4000).map(|i| format!("nope-{i}.txt")).collect();
+    let mut child = guardvet()
+        .arg("audit")
+        .arg("--json")
+        .args(&files)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn guardvet");
+    drop(child.stdout.take());
+    let out = child.wait_with_output().expect("wait guardvet");
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "stderr: {err}");
+}

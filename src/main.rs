@@ -20,6 +20,43 @@ use std::process::{Command, Stdio};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// 输出一律走下面四个宏，不用 println!/eprintln!：管道被提前关闭时
+// （`guardvet doctor | head -1`、agent 只读首行就关掉 stdout）
+// println! 会 panic，本包 panic=abort 直接崩溃退出 134 并打印
+// panic 信息。写失败在这里安静忽略，退出码仍是命令本身的语义码。
+macro_rules! sayln {
+    () => {{
+        use std::io::Write as _;
+        let _ = writeln!(io::stdout().lock());
+    }};
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(io::stdout().lock(), $($t)*);
+    }};
+}
+macro_rules! esayln {
+    () => {{
+        use std::io::Write as _;
+        let _ = writeln!(io::stderr().lock());
+    }};
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(io::stderr().lock(), $($t)*);
+    }};
+}
+macro_rules! say {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(io::stdout().lock(), $($t)*);
+    }};
+}
+macro_rules! esay {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(io::stderr().lock(), $($t)*);
+    }};
+}
+
 // ---------------------------------------------------------------- 语言 lang
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -419,7 +456,7 @@ pub(crate) fn status_code(status: &std::process::ExitStatus) -> i32 {
 fn exec_invocation(iv: &Invocation, lang: Lang) -> i32 {
     let t = tool(iv.bin);
     let Some(path) = locate(iv.bin) else {
-        eprintln!("{}", install_hint(t, lang));
+        esayln!("{}", install_hint(t, lang));
         return 127;
     };
     let mut argv = iv.argv.clone();
@@ -429,7 +466,7 @@ fn exec_invocation(iv: &Invocation, lang: Lang) -> i32 {
     match Command::new(&path).args(&argv).status() {
         Ok(status) => status_code(&status),
         Err(e) => {
-            eprintln!(
+            esayln!(
                 "{}",
                 lang.t(
                     &format!("无法启动 {}（{}）：{}", iv.bin, path.display(), e),
@@ -479,12 +516,12 @@ fn exec_course(rest: &[String], lang: Lang) -> i32 {
                 Some(py) => match Command::new(&py).arg(&p).args(rest).status() {
                     Ok(s) => status_code(&s),
                     Err(e) => {
-                        eprintln!("coursevet: {}", e);
+                        esayln!("coursevet: {}", e);
                         127
                     }
                 },
                 None => {
-                    eprintln!(
+                    esayln!(
                         "{}",
                         lang.t(
                             "coursevet 脚本需要 Python 3.9+，但 PATH 上没找到 python3。",
@@ -498,12 +535,12 @@ fn exec_course(rest: &[String], lang: Lang) -> i32 {
         Some(p) => match Command::new(&p).args(rest).status() {
             Ok(s) => status_code(&s),
             Err(e) => {
-                eprintln!("coursevet: {}", e);
+                esayln!("coursevet: {}", e);
                 127
             }
         },
         None => {
-            eprintln!(
+            esayln!(
                 "{}",
                 lang.t(
                     "未找到 coursevet（航向体检 Skill：治上下文污染/钻牛角尖/假成功）。\n它以 Skill 形式分发，不是二进制；一键安装（装进 agent 的 skills 目录）：\n  curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh\n装好后 `guardvet course stoploss|gate|scan|init ...` 会自动找到它。\n规程本体见 https://github.com/xiaoyuzhou21/coursevet",
@@ -550,11 +587,11 @@ fn image_guide_text(what: Option<&str>, lang: Lang) -> Result<String, String> {
 fn image_guide(what: Option<&str>, lang: Lang) -> i32 {
     match image_guide_text(what, lang) {
         Ok(text) => {
-            println!("{}", text);
+            sayln!("{}", text);
             0
         }
         Err(e) => {
-            eprintln!("{}", e);
+            esayln!("{}", e);
             2
         }
     }
@@ -881,9 +918,9 @@ fn doctor(lang: Lang, json: bool) -> i32 {
     let rows = doctor_rows(lang);
     let missing = rows.iter().filter(|r| !r.found).count();
     if json {
-        println!("{}", doctor_json(&rows, missing));
+        sayln!("{}", doctor_json(&rows, missing));
     } else {
-        println!(
+        sayln!(
             "{}",
             lang.t(
                 &format!(
@@ -899,7 +936,7 @@ fn doctor(lang: Lang, json: bool) -> i32 {
         for r in &rows {
             if r.found {
                 let ver = r.version.as_deref().unwrap_or("");
-                println!(
+                sayln!(
                     "  [ok]   {:<15} {:<6} {} {}",
                     r.name,
                     r.kind,
@@ -907,7 +944,7 @@ fn doctor(lang: Lang, json: bool) -> i32 {
                     ver
                 );
             } else {
-                println!(
+                sayln!(
                     "  [{}] {:<15} {:<6} {}",
                     lang.t("缺失", "miss"),
                     r.name,
@@ -917,14 +954,14 @@ fn doctor(lang: Lang, json: bool) -> i32 {
             }
         }
         if missing > 0 {
-            println!();
+            sayln!();
             for r in rows.iter().filter(|r| !r.found) {
                 if let Some(h) = &r.hint {
-                    println!("--- {}\n{}", r.name, h);
+                    sayln!("--- {}\n{}", r.name, h);
                 }
             }
         } else {
-            println!(
+            sayln!(
                 "{}",
                 lang.t(
                     "全部工具就绪。`guardvet --help` 看子命令表。",
@@ -2479,13 +2516,13 @@ struct InstallOpts {
 
 fn install_list(lang: Lang) -> i32 {
     let Some(home) = agent_home() else {
-        eprintln!(
+        esayln!(
             "{}",
             lang.t("找不到 home 目录。", "Home directory not found.")
         );
         return 2;
     };
-    println!(
+    sayln!(
         "{}",
         lang.t(
             "本机 agent app 探测（配置目录或命令存在即视为已装）：",
@@ -2498,7 +2535,7 @@ fn install_list(lang: Lang) -> i32 {
             .skills_dir
             .map(|d| join_rel(&home, d).join("guardvet").join("SKILL.md"));
         let skill_installed = skill_path.as_ref().map(|p| p.is_file()).unwrap_or(false);
-        println!(
+        sayln!(
             "  {:<9} {:<12} {}  {}",
             a.id,
             a.name,
@@ -2514,7 +2551,7 @@ fn install_list(lang: Lang) -> i32 {
             }
         );
     }
-    println!(
+    sayln!(
         "{}",
         lang.t(
             "一键安装：guardvet install <claude|codex|cursor|windsurf|gemini>（写入前预览，确认后落盘；--yes 跳过确认，--dry-run 只预览）\n卸载回滚：guardvet uninstall <agent>",
@@ -2537,7 +2574,7 @@ fn read_existing(path: &Path) -> io::Result<Option<String>> {
 
 fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     let Some(home) = agent_home() else {
-        eprintln!(
+        esayln!(
             "{}",
             lang.t("找不到 home 目录。", "Home directory not found.")
         );
@@ -2553,7 +2590,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
         let existing = match read_existing(&mcp_path) {
             Ok(v) => v.unwrap_or_default(),
             Err(e) => {
-                eprintln!(
+                esayln!(
                     "{}",
                     lang.t(
                         &format!(
@@ -2608,7 +2645,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                             )
                         )
                 };
-                eprintln!("{}", lang.t(&zh, &en));
+                esayln!("{}", lang.t(&zh, &en));
                 return 1;
             }
         }
@@ -2617,7 +2654,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     };
 
     // 预览（diff 摘要）：只报将写什么、写到哪，不回显原配置的值。
-    println!(
+    sayln!(
         "{}",
         lang.t(
             &format!("将把 guardvet 装进 {}（{}）：", a.name, a.id),
@@ -2625,7 +2662,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
         )
     );
     if !agent_detected(a, &home) {
-        println!(
+        sayln!(
             "{}",
             lang.t(
                 "  注意：本机没探测到这个 app（无配置目录也无命令），仍按你指定的目标写入，装好 app 后即生效。",
@@ -2635,7 +2672,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     }
     if opts.skill {
         if let Some(sp) = &skill_path {
-            println!(
+            sayln!(
                 "  Skill → {}（{}，{} 字节）",
                 sp.display(),
                 if sp.is_file() {
@@ -2651,7 +2688,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
         }
     }
     if mcp_new.is_some() {
-        println!(
+        sayln!(
             "  MCP   → {}（{}，新增/更新 mcpServers.guardvet 一条，其余配置原样保留）",
             mcp_path.display(),
             if mcp_path.is_file() {
@@ -2663,11 +2700,11 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                 lang.t("新建配置文件", "new config file")
             }
         );
-        println!("        guardvet = {}", mcp_entry_json().dump());
+        sayln!("        guardvet = {}", mcp_entry_json().dump());
     }
 
     if opts.dry_run {
-        println!(
+        sayln!(
             "{}",
             lang.t(
                 "（--dry-run：只预览，没有写任何文件。）",
@@ -2679,7 +2716,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     if !opts.yes {
         use std::io::IsTerminal;
         if !io::stdin().is_terminal() {
-            println!(
+            sayln!(
                 "{}",
                 lang.t(
                     "（非交互环境且未给 --yes：只预览不落盘。确认无误后加 --yes 重跑。）",
@@ -2688,7 +2725,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
             );
             return 0;
         }
-        print!(
+        say!(
             "{}",
             lang.t("确认写入？[y/N] ", "Write these files? [y/N] ")
         );
@@ -2697,7 +2734,7 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
         if io::stdin().read_line(&mut line).is_err()
             || !matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
         {
-            println!(
+            sayln!(
                 "{}",
                 lang.t("已取消，没写任何文件。", "Cancelled, nothing written.")
             );
@@ -2710,13 +2747,13 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
         if let Some(sp) = &skill_path {
             match write_with_backup(sp, SKILL_MD) {
                 Ok(bak) => {
-                    println!("  ✓ Skill {}", sp.display());
+                    sayln!("  ✓ Skill {}", sp.display());
                     if let Some(b) = bak {
-                        println!("    {} {}", lang.t("旧文件备份：", "backup:"), b.display());
+                        sayln!("    {} {}", lang.t("旧文件备份：", "backup:"), b.display());
                     }
                 }
                 Err(e) => {
-                    eprintln!("  ✗ Skill {}: {}", sp.display(), e);
+                    esayln!("  ✗ Skill {}: {}", sp.display(), e);
                     return 1;
                 }
             }
@@ -2725,18 +2762,18 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     if let Some(text) = &mcp_new {
         match write_with_backup(&mcp_path, text) {
             Ok(bak) => {
-                println!("  ✓ MCP {}", mcp_path.display());
+                sayln!("  ✓ MCP {}", mcp_path.display());
                 if let Some(b) = bak {
-                    println!("    {} {}", lang.t("原配置备份：", "backup:"), b.display());
+                    sayln!("    {} {}", lang.t("原配置备份：", "backup:"), b.display());
                 }
             }
             Err(e) => {
-                eprintln!("  ✗ MCP {}: {}", mcp_path.display(), e);
+                esayln!("  ✗ MCP {}: {}", mcp_path.display(), e);
                 return 1;
             }
         }
     }
-    println!(
+    sayln!(
         "{}",
         lang.t(
             &format!(
@@ -2772,7 +2809,7 @@ fn skill_frontmatter_name(text: &str) -> Option<String> {
 
 fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     let Some(home) = agent_home() else {
-        eprintln!(
+        esayln!(
             "{}",
             lang.t("找不到 home 目录。", "Home directory not found.")
         );
@@ -2796,7 +2833,7 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                 match removed {
                     Ok(v) => v,
                     Err(_) => {
-                        eprintln!(
+                        esayln!(
                             "{}",
                             if a.mcp_kind == "codex-toml" {
                                 lang.t(
@@ -2815,7 +2852,7 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                 }
             }
             Err(e) => {
-                eprintln!(
+                esayln!(
                     "{}",
                     lang.t(
                         &format!(
@@ -2834,7 +2871,7 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
             }
         }
     };
-    println!(
+    sayln!(
         "{}",
         lang.t(
             &format!("将从 {} 卸载 guardvet：", a.name),
@@ -2843,20 +2880,20 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     );
     if opts.skill {
         if let Some(sd) = &skill_dir {
-            println!(
+            sayln!(
                 "  Skill 目录 {}（仅当确为 guardvet Skill 时删除）",
                 sd.display()
             );
         }
     }
     if opts.mcp {
-        println!(
+        sayln!(
             "  MCP 条目 {} 里的 guardvet 一条（其余配置保留，先备份）",
             mcp_path.display()
         );
     }
     if opts.dry_run {
-        println!(
+        sayln!(
             "{}",
             lang.t(
                 "（--dry-run：只预览，没有删任何文件。）",
@@ -2868,7 +2905,7 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     if !opts.yes {
         use std::io::IsTerminal;
         if !io::stdin().is_terminal() {
-            println!(
+            sayln!(
                 "{}",
                 lang.t(
                     "（非交互且未给 --yes：只预览。加 --yes 执行卸载。）",
@@ -2877,13 +2914,13 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
             );
             return 0;
         }
-        print!("{}", lang.t("确认卸载？[y/N] ", "Uninstall? [y/N] "));
+        say!("{}", lang.t("确认卸载？[y/N] ", "Uninstall? [y/N] "));
         let _ = io::stdout().flush();
         let mut line = String::new();
         if io::stdin().read_line(&mut line).is_err()
             || !matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
         {
-            println!("{}", lang.t("已取消。", "Cancelled."));
+            sayln!("{}", lang.t("已取消。", "Cancelled."));
             return 0;
         }
     }
@@ -2898,9 +2935,9 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
             if is_ours {
                 match std::fs::remove_file(&skill_md) {
                     Ok(()) => {
-                        println!("  ✓ {}", skill_md.display());
+                        sayln!("  ✓ {}", skill_md.display());
                         if std::fs::remove_dir(sd).is_err() && sd.exists() {
-                            println!(
+                            sayln!(
                                 "{}",
                                 lang.t(
                                     &format!(
@@ -2916,12 +2953,12 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                         }
                     }
                     Err(e) => {
-                        eprintln!("  ✗ {}: {}", skill_md.display(), e);
+                        esayln!("  ✗ {}: {}", skill_md.display(), e);
                         return 1;
                     }
                 }
             } else if sd.exists() {
-                println!(
+                sayln!(
                     "{}",
                     lang.t(
                         "  跳过 Skill 目录：里面不是 guardvet 的 SKILL.md，不动它。",
@@ -2934,13 +2971,13 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     if opts.mcp {
         match mcp_removed {
             Some(text) => match write_with_backup(&mcp_path, &text) {
-                Ok(_) => println!("  ✓ MCP {}", mcp_path.display()),
+                Ok(_) => sayln!("  ✓ MCP {}", mcp_path.display()),
                 Err(e) => {
-                    eprintln!("  ✗ MCP {}: {}", mcp_path.display(), e);
+                    esayln!("  ✗ MCP {}: {}", mcp_path.display(), e);
                     return 1;
                 }
             },
-            None => println!(
+            None => sayln!(
                 "{}",
                 lang.t(
                     "  MCP 配置里没有 guardvet 条目，无需改。",
@@ -2949,7 +2986,7 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
             ),
         }
     }
-    println!(
+    sayln!(
         "{}",
         lang.t(
             "卸载完成。备份文件（*.guardvet-bak-*）保留，可手动恢复。",
@@ -2977,7 +3014,7 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
             "--mcp-only" => opts.skill = false,
             other if !other.starts_with('-') && target.is_none() => target = Some(other),
             other => {
-                eprintln!(
+                esayln!(
                     "{}",
                     lang.t(
                         &format!("未知参数 `{}`。用法: guardvet {} <claude|codex|cursor|windsurf|gemini> [--skill-only|--mcp-only] [--dry-run] [--yes]；guardvet install --list 看探测结果", other, if uninstall { "uninstall" } else { "install" }),
@@ -2992,7 +3029,7 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
         // --list 只做探测：与目标/其它开关同给、或用在 uninstall 下，
         // 都是用法错误，不静默吞掉多余参数。
         if uninstall || target.is_some() || opts.dry_run || opts.yes || !opts.skill || !opts.mcp {
-            eprintln!(
+            esayln!(
                 "{}",
                 lang.t(
                     "用法错误：--list 只能单独用（guardvet install --list），不能带目标或其它开关，uninstall 也没有 --list。",
@@ -3004,7 +3041,7 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
         return install_list(lang);
     }
     if !opts.skill && !opts.mcp {
-        eprintln!(
+        esayln!(
             "{}",
             lang.t(
                 "用法错误：--skill-only 与 --mcp-only 互斥，不能同给（那样什么都不做）。",
@@ -3015,7 +3052,7 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
     }
     let Some(target) = target else {
         if uninstall {
-            eprintln!(
+            esayln!(
                 "{}",
                 lang.t(
                     "用法错误：uninstall 要给目标 agent（claude/codex/cursor/windsurf/gemini）。",
@@ -3027,7 +3064,7 @@ fn install_cmd(lang: Lang, rest: &[String], uninstall: bool) -> i32 {
         return install_list(lang);
     };
     let Some(agent) = AGENTS.iter().find(|a| a.id == target) else {
-        eprintln!(
+        esayln!(
             "{}",
             lang.t(
                 &format!("不认识的 agent `{}`，支持：claude / codex / cursor / windsurf / gemini。guardvet install --list 看本机探测。", target),
@@ -3133,7 +3170,7 @@ fn main() {
     let (lang, args) = match extract_lang(&raw) {
         Ok(v) => v,
         Err(()) => {
-            eprintln!("--lang 只接受 zh 或 en / --lang accepts only zh or en");
+            esayln!("--lang 只接受 zh 或 en / --lang accepts only zh or en");
             std::process::exit(2);
         }
     };
@@ -3143,23 +3180,23 @@ fn main() {
 
 fn run(lang: Lang, args: &[String]) -> i32 {
     let Some((cmd, rest)) = args.split_first() else {
-        print!("{}", help(lang));
+        say!("{}", help(lang));
         return 0;
     };
     match cmd.as_str() {
         "--help" | "-h" | "help" => {
-            print!("{}", help(lang));
+            say!("{}", help(lang));
             0
         }
         "--version" | "-V" | "version" => {
-            println!("guardvet {}", VERSION);
+            sayln!("guardvet {}", VERSION);
             0
         }
         "doctor" => match rest {
             [] => doctor(lang, false),
             [a] if a == "--json" => doctor(lang, true),
             _ => {
-                eprintln!(
+                esayln!(
                     "{}",
                     lang.t(
                         "用法: guardvet doctor [--json]（未知参数不静默忽略）",
@@ -3171,7 +3208,7 @@ fn run(lang: Lang, args: &[String]) -> i32 {
         },
         "audit" if rest.first().map(|s| s.as_str()) != Some("allow") => {
             let (out, code) = audit::execute(rest, lang);
-            println!("{}", out);
+            sayln!("{}", out);
             code
         }
         "install" => install_cmd(lang, rest, false),
@@ -3180,7 +3217,7 @@ fn run(lang: Lang, args: &[String]) -> i32 {
             if rest.is_empty() {
                 mcp_server(lang)
             } else {
-                eprintln!(
+                esayln!(
                     "{}",
                     lang.t(
                         "用法: guardvet mcp（无参数，stdio JSON-RPC）",
@@ -3192,7 +3229,7 @@ fn run(lang: Lang, args: &[String]) -> i32 {
         }
         "course" => {
             if rest.is_empty() {
-                eprintln!(
+                esayln!(
                     "{}",
                     lang.t(
                         "用法: guardvet course stoploss|gate|scan|init [参数...]（coursevet 航向体检）",
@@ -3206,7 +3243,7 @@ fn run(lang: Lang, args: &[String]) -> i32 {
         }
         "image" => {
             if rest.len() > 1 {
-                eprintln!(
+                esayln!(
                     "{}",
                     lang.t(
                         "用法: guardvet image meta|batch",
@@ -3221,14 +3258,30 @@ fn run(lang: Lang, args: &[String]) -> i32 {
         _ => match route(args) {
             Ok(iv) => exec_invocation(&iv, lang),
             Err(()) => {
-                eprintln!(
-                    "{}",
-                    lang.t(
-                        &format!("未知子命令 `{}`。\n", args.join(" ")),
-                        &format!("Unknown subcommand `{}`.\n", args.join(" ")),
-                    )
-                );
-                eprint!("{}", help(lang));
+                // check/make 是已知的一级命令、只是缺/错二级子命令，
+                // 报「未知子命令 `check`」会误导用户以为命令不存在。
+                let msg = match cmd.as_str() {
+                    "check" => lang
+                        .t(
+                            "用法: guardvet check archive|office|svg|csv <文件> [参数...]\n",
+                            "Usage: guardvet check archive|office|svg|csv <file> [args...]\n",
+                        )
+                        .to_string(),
+                    "make" => lang
+                        .t(
+                            "用法: guardvet make diorama|poster [参数...]\n",
+                            "Usage: guardvet make diorama|poster [args...]\n",
+                        )
+                        .to_string(),
+                    _ => lang
+                        .t(
+                            &format!("未知子命令 `{}`。\n", args.join(" ")),
+                            &format!("Unknown subcommand `{}`.\n", args.join(" ")),
+                        )
+                        .to_string(),
+                };
+                esayln!("{}", msg);
+                esay!("{}", help(lang));
                 2
             }
         },

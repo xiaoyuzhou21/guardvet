@@ -1,3 +1,8 @@
+## v0.5.13 — 2027-01-01
+
+- 修复输出管道提前关闭时的崩溃：`guardvet doctor | head -1`、agent 只读首行就关掉 stdout 等场景下，此前 println! 写已关闭管道触发 panic、本包 panic=abort 直接崩溃退出 134 并打印 panic 信息。现在全部输出改走忽略写错误的宏：管道被关安静结束，退出码仍是命令本身的语义码（如 doctor 有缺失仍退出 1）。顺带修正 `guardvet check`/`guardvet make` 缺或写错二级子命令时误报「未知子命令 `check`」——现在直接给用法（check archive|office|svg|csv、make diorama|poster），退出码仍为 2。
+- Fix a crash when the output pipe closes early: `guardvet doctor | head -1`, or an agent that reads the first line and closes stdout, previously made println! panic on the closed pipe and, with panic=abort, crash with exit 134 and a panic message. All output now goes through macros that ignore write errors: a closed pipe ends quietly and the exit code stays the command's own (e.g. doctor with missing tools still exits 1). Also, `guardvet check` / `guardvet make` with a missing or wrong second-level subcommand no longer misleadingly reports "unknown subcommand `check`"; it prints the usage line (check archive|office|svg|csv, make diorama|poster), still exit 2.
+
 ## v0.5.12 — 2027-01-01
 
 - 路由表同步 unpackvet v0.5.10 的 bzip2 支持：`guardvet audit` 按扩展名分发新增 `bz2`/`tbz2`（含 `.tar.bz2`）→ unpackvet。此前这类文件在 audit 里被标 `skipped` 不检查（skipped 本就不算通过，但明明底层工具已能查却漏检）；现在与 zip/tar/gz/tgz 一样真正分发检查，工具缺失仍标 missing 并带安装命令。`guardvet check archive` 本就原样转发、不受影响。桌面 App 内置引擎仍不支持 bzip2，拖入 .bz2 仍如实显示未知类型，完整检查用 CLI。
