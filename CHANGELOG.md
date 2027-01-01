@@ -1,3 +1,8 @@
+## v0.5.12 — 2027-01-01
+
+- 路由表同步 unpackvet v0.5.10 的 bzip2 支持：`guardvet audit` 按扩展名分发新增 `bz2`/`tbz2`（含 `.tar.bz2`）→ unpackvet。此前这类文件在 audit 里被标 `skipped` 不检查（skipped 本就不算通过，但明明底层工具已能查却漏检）；现在与 zip/tar/gz/tgz 一样真正分发检查，工具缺失仍标 missing 并带安装命令。`guardvet check archive` 本就原样转发、不受影响。桌面 App 内置引擎仍不支持 bzip2，拖入 .bz2 仍如实显示未知类型，完整检查用 CLI。
+- Routing table synced with unpackvet v0.5.10 bzip2 support: `guardvet audit` dispatch now routes `bz2`/`tbz2` (including `.tar.bz2`) to unpackvet. Previously such files were marked `skipped` in audit and never checked (skipped never counted as pass, but the underlying tool could already check them); now they are really dispatched like zip/tar/gz/tgz, and a missing tool still reports missing with install commands. `guardvet check archive` already forwarded verbatim and is unaffected. The desktop app's built-in engine still does not support bzip2 — dropping a .bz2 there still honestly shows unknown type; use the CLI for the full check.
+
 ## v0.5.11 — 2027-01-01
 
 - 修复 #4 最后一项（截断/删尾条不可检出）：证据账本追加报告与 `--verify-evidence` 复核输出现在都带最新一条的 `head`，复核可加 `--expect-head <64位head>` 与锚定在账本之外的 head 比对——此前文档只说「把 head 锚定到账本之外再比对」，但工具既不输出 head、也没有比对入口，删尾条后剩下的链自洽、复核照样报完整。现在 head 不一致（截断/删尾条/整本替换）明确报错退出 1 并同时给出实际与期望 head；`--expect-head` 格式不对（非 64 位小写十六进制）、没配 `--verify-evidence`、重复给出都报错退出 2，不静默忽略。至此 #4 全部子项修完。注意：锚定仍需用户把 head 存到账本之外（提交进 git 或另处存证），工具不替用户保管锚点。

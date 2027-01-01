@@ -180,7 +180,7 @@ fn dispatch(path: &str) -> Option<(&'static str, &'static [&'static str])> {
     let lower = path.to_ascii_lowercase();
     let ext = lower.rsplit('.').next().unwrap_or("");
     match ext {
-        "zip" | "tar" | "gz" | "tgz" => Some(("unpackvet", &["check"])),
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "tbz2" => Some(("unpackvet", &["check"])),
         "docx" | "xlsx" | "pptx" => Some(("sendvet", &["check"])),
         "svg" => Some(("svgvet", &["check"])),
         "csv" => Some(("mojivet", &["check"])),
@@ -1100,8 +1100,8 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
 
 fn usage(lang: Lang) -> String {
     lang.t(
-        "用法: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <账本>] <文件...>\n      guardvet audit --verify-evidence <账本> [--expect-head <64位head>]\n按扩展名分发: zip/tar/gz/tgz→unpackvet, docx/xlsx/pptx→sendvet, svg→svgvet, csv→mojivet；其余如实 skipped。strict 必须带 --evidence。",
-        "Usage: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <ledger>] <files...>\n       guardvet audit --verify-evidence <ledger> [--expect-head <64-char head>]\nDispatch by extension: zip/tar/gz/tgz->unpackvet, docx/xlsx/pptx->sendvet, svg->svgvet, csv->mojivet; others are honestly skipped. strict requires --evidence.",
+        "用法: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <账本>] <文件...>\n      guardvet audit --verify-evidence <账本> [--expect-head <64位head>]\n按扩展名分发: zip/tar/gz/tgz/bz2/tbz2→unpackvet, docx/xlsx/pptx→sendvet, svg→svgvet, csv→mojivet；其余如实 skipped。strict 必须带 --evidence。",
+        "Usage: guardvet audit [--policy strict|standard|report-only] [--json] [--evidence <ledger>] <files...>\n       guardvet audit --verify-evidence <ledger> [--expect-head <64-char head>]\nDispatch by extension: zip/tar/gz/tgz/bz2/tbz2->unpackvet, docx/xlsx/pptx->sendvet, svg->svgvet, csv->mojivet; others are honestly skipped. strict requires --evidence.",
     )
     .to_string()
 }
@@ -1125,6 +1125,9 @@ mod tests {
     #[test]
     fn dispatch_and_skipped() {
         assert_eq!(dispatch("a.ZIP").unwrap().0, "unpackvet");
+        assert_eq!(dispatch("a.tar.bz2").unwrap().0, "unpackvet");
+        assert_eq!(dispatch("a.TBZ2").unwrap().0, "unpackvet");
+        assert_eq!(dispatch("a.bz2").unwrap().0, "unpackvet");
         assert_eq!(dispatch("a.xlsx").unwrap().0, "sendvet");
         assert!(dispatch("a.rar").is_none());
         let (out, code) = execute(&["x.rar".to_string()], Lang::Zh);
