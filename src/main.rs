@@ -14,6 +14,7 @@
 mod audit;
 
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -83,23 +84,25 @@ impl Lang {
 
 /// 从参数里抽出 guardvet 自己的 --lang zh|en（任意位置），其余原样保留。
 /// 中文是默认语言。返回 Err(()) 表示 --lang 值不合法。
-fn extract_lang(args: &[String]) -> Result<(Lang, Vec<String>), ()> {
+/// 参数全程用 OsString：非 UTF-8 的文件名（如 GBK 字节名）不是开关，
+/// 原样保留转发给底层工具，绝不像 env::args() 那样 panic 崩溃。
+fn extract_lang(args: &[OsString]) -> Result<(Lang, Vec<OsString>), ()> {
     let mut lang = Lang::Zh;
     let mut rest = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if a == "--" {
+        if a.to_str() == Some("--") {
             // `--` 之后是给底层工具的位置参数，原样透传，
             // 其中即使出现 --lang 也不再是 guardvet 的开关。
             rest.extend(args[i..].iter().cloned());
             break;
         }
-        if a == "--lang" {
-            let v = args.get(i + 1).ok_or(())?;
+        if a.to_str() == Some("--lang") {
+            let v = args.get(i + 1).and_then(|v| v.to_str()).ok_or(())?;
             lang = parse_lang(v)?;
             i += 2;
-        } else if let Some(v) = a.strip_prefix("--lang=") {
+        } else if let Some(v) = a.to_str().and_then(|a| a.strip_prefix("--lang=")) {
             lang = parse_lang(v)?;
             i += 1;
         } else {
@@ -351,34 +354,37 @@ fn home_dir() -> Option<PathBuf> {
 #[derive(Debug, PartialEq)]
 struct Invocation {
     bin: &'static str,
-    argv: Vec<String>,
+    argv: Vec<OsString>,
 }
 
-fn inv(bin: &'static str, prefix: &[&str], rest: &[String]) -> Invocation {
-    let mut argv: Vec<String> = prefix.iter().map(|s| s.to_string()).collect();
+fn inv(bin: &'static str, prefix: &[&str], rest: &[OsString]) -> Invocation {
+    let mut argv: Vec<OsString> = prefix.iter().map(OsString::from).collect();
     argv.extend(rest.iter().cloned());
     Invocation { bin, argv }
 }
 
 /// 把 guardvet 子命令映射到目标工具调用。Err(()) = 用法错误（调用方打印帮助）。
-fn route(args: &[String]) -> Result<Invocation, ()> {
+fn route(args: &[OsString]) -> Result<Invocation, ()> {
     let (cmd, rest) = args.split_first().ok_or(())?;
-    match cmd.as_str() {
+    match cmd.to_str().unwrap_or("") {
         "check" => {
             let (what, rest) = rest.split_first().ok_or(())?;
-            match what.as_str() {
+            match what.to_str().unwrap_or("") {
                 "archive" => Ok(inv("unpackvet", &["check"], rest)),
                 "office" => Ok(inv("sendvet", &["check"], rest)),
                 "svg" => Ok(inv("svgvet", &["check"], rest)),
                 "csv" => {
                     // --fix 是 guardvet 侧的开关：转到 mojivet fix（需 --out）。
                     // 只认 `--` 之前的 --fix；其后是位置参数（如名为 --fix 的文件）。
-                    let sep = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
-                    if rest[..sep].iter().any(|a| a == "--fix") {
-                        let rest: Vec<String> = rest
+                    let sep = rest
+                        .iter()
+                        .position(|a| a.to_str() == Some("--"))
+                        .unwrap_or(rest.len());
+                    if rest[..sep].iter().any(|a| a.to_str() == Some("--fix")) {
+                        let rest: Vec<OsString> = rest
                             .iter()
                             .enumerate()
-                            .filter(|(i, a)| *i >= sep || *a != "--fix")
+                            .filter(|(i, a)| *i >= sep || a.to_str() != Some("--fix"))
                             .map(|(_, a)| a.clone())
                             .collect();
                         Ok(inv("mojivet", &["fix"], &rest))
@@ -391,10 +397,10 @@ fn route(args: &[String]) -> Result<Invocation, ()> {
         }
         "audit" => {
             let (what, rest) = rest.split_first().ok_or(())?;
-            match what.as_str() {
+            match what.to_str().unwrap_or("") {
                 "allow" => {
                     // allowvet corpus 直接透传，其余默认 scan。
-                    if rest.first().map(|s| s.as_str()) == Some("corpus") {
+                    if rest.first().and_then(|s| s.to_str()) == Some("corpus") {
                         Ok(inv("allowvet", &[], rest))
                     } else {
                         Ok(inv("allowvet", &["scan"], rest))
@@ -409,7 +415,7 @@ fn route(args: &[String]) -> Result<Invocation, ()> {
         "ctx" => Ok(inv("ctxscrub", &[], rest)),
         "make" => {
             let (what, rest) = rest.split_first().ok_or(())?;
-            match what.as_str() {
+            match what.to_str().unwrap_or("") {
                 "diorama" => Ok(inv("dioramafit", &[], rest)),
                 "poster" => Ok(inv("routeposter", &[], rest)),
                 _ => Err(()),
@@ -423,16 +429,20 @@ fn route(args: &[String]) -> Result<Invocation, ()> {
 
 /// 给转发参数补 --lang（工具已收到用户自带的 --lang 时不重复补：
 /// ingestvet/routeposter 等对重复 --lang 直接报错，MCP args 里可能自带）。
-pub(crate) fn append_lang(argv: &mut Vec<String>, lang: Lang) {
+pub(crate) fn append_lang<T: AsRef<OsStr> + for<'a> From<&'a str>>(argv: &mut Vec<T>, lang: Lang) {
     // `--` 之后是位置参数：那里的 --lang 不算已带，补的 --lang 也
     // 必须插到 `--` 之前，否则会被底层工具当成文件名。
-    let sep = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
-    if !argv[..sep]
+    let sep = argv
         .iter()
-        .any(|a| a == "--lang" || a.starts_with("--lang="))
-    {
-        argv.insert(sep, lang.code().to_string());
-        argv.insert(sep, "--lang".to_string());
+        .position(|a| a.as_ref().to_str() == Some("--"))
+        .unwrap_or(argv.len());
+    if !argv[..sep].iter().any(|a| {
+        a.as_ref()
+            .to_str()
+            .is_some_and(|a| a == "--lang" || a.starts_with("--lang="))
+    }) {
+        argv.insert(sep, T::from(lang.code()));
+        argv.insert(sep, T::from("--lang"));
     }
 }
 
@@ -508,7 +518,7 @@ fn course_script() -> Option<PathBuf> {
     None
 }
 
-fn exec_course(rest: &[String], lang: Lang) -> i32 {
+fn exec_course(rest: &[OsString], lang: Lang) -> i32 {
     match course_script() {
         Some(p) if p.extension().map(|e| e == "py").unwrap_or(false) => {
             let py = locate("python3").or_else(|| locate("python"));
@@ -649,7 +659,11 @@ struct CaptureState {
 /// 带超时（到时杀直接子进程、code=124）。子进程退出后只给读线程
 /// 2 秒宽限排空：孙进程占着管道时不再无限等 join，返回已捕获部分
 /// 并置 pipe_held。注意只杀直接子进程、不杀进程组，后代可能仍在跑。
-pub(crate) fn run_captured(prog: &Path, argv: &[String], cap: usize) -> Result<Captured, String> {
+pub(crate) fn run_captured<T: AsRef<OsStr>>(
+    prog: &Path,
+    argv: &[T],
+    cap: usize,
+) -> Result<Captured, String> {
     let timeout = tool_timeout();
     let mut child = Command::new(prog)
         .args(argv)
@@ -1568,8 +1582,8 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
         }
         _ => {}
     }
-    let mut full: Vec<String> = t.prefix.iter().map(|s| s.to_string()).collect();
-    full.extend(extra);
+    let mut full: Vec<OsString> = t.prefix.iter().map(OsString::from).collect();
+    full.extend(extra.into_iter().map(OsString::from));
     let iv = match route(&full) {
         Ok(iv) => iv,
         Err(()) => return (with_exit("internal routing error".to_string(), 2), true),
@@ -1590,7 +1604,7 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
 /// 时截断来不及，内存先被撑爆，MCP 服务器跟着崩。
 const MCP_CAPTURE_CAP: usize = 200_000;
 
-fn run_capture(prog: &Path, argv: &[String], lang: Lang) -> (String, bool) {
+fn run_capture<T: AsRef<OsStr>>(prog: &Path, argv: &[T], lang: Lang) -> (String, bool) {
     let cap = match run_captured(prog, argv, MCP_CAPTURE_CAP) {
         Ok(c) => c,
         Err(e) => return (with_exit(format!("{}: {}", prog.display(), e), 127), true),
@@ -3166,7 +3180,9 @@ https://github.com/xiaoyuzhou21/guardvet\n"
 // ---------------------------------------------------------------- 入口 main
 
 fn main() {
-    let raw: Vec<String> = env::args().skip(1).collect();
+    // args_os 而非 args：非 UTF-8 参数（GBK 字节文件名等）不能让
+    // 进程 panic 崩溃；转发命令原样透传，内部命令明确报错。
+    let raw: Vec<OsString> = env::args_os().skip(1).collect();
     let (lang, args) = match extract_lang(&raw) {
         Ok(v) => v,
         Err(()) => {
@@ -3178,23 +3194,58 @@ fn main() {
     std::process::exit(code);
 }
 
-fn run(lang: Lang, args: &[String]) -> i32 {
+/// 内部命令（audit/install/uninstall）的参数必须是 UTF-8 文本；
+/// 非 UTF-8 时明确报错退出 2，不崩溃、不假装执行。转发命令不走这里。
+fn utf8_args(lang: Lang, rest: &[OsString], cmd: &str) -> Result<Vec<String>, i32> {
+    rest.iter()
+        .map(|a| a.to_str().map(str::to_string))
+        .collect::<Option<Vec<String>>>()
+        .ok_or_else(|| {
+            esayln!(
+                "{}",
+                lang.t(
+                    &format!(
+                        "guardvet {} 的参数必须是 UTF-8 文本，收到非 UTF-8 参数（如 GBK 字节文件名），未执行。查单个文件可用 guardvet check archive|office|svg|csv 原样转发，或先改名。",
+                        cmd
+                    ),
+                    &format!(
+                        "guardvet {} arguments must be UTF-8 text; got a non-UTF-8 argument (e.g. a GBK-byte filename), nothing was run. Use guardvet check archive|office|svg|csv to forward a single file verbatim, or rename it first.",
+                        cmd
+                    ),
+                )
+            );
+            2
+        })
+}
+
+fn run(lang: Lang, args: &[OsString]) -> i32 {
     let Some((cmd, rest)) = args.split_first() else {
         say!("{}", help(lang));
         return 0;
     };
-    match cmd.as_str() {
-        "--help" | "-h" | "help" => {
+    match cmd.to_str().unwrap_or("") {
+        "--help" | "-h" | "help" if rest.is_empty() => {
             say!("{}", help(lang));
             0
         }
-        "--version" | "-V" | "version" => {
+        "--version" | "-V" | "version" if rest.is_empty() => {
             sayln!("guardvet {}", VERSION);
             0
         }
+        "--help" | "-h" | "help" | "--version" | "-V" | "version" => {
+            // 多余参数不静默忽略，与 doctor/mcp 同规矩。
+            esayln!(
+                "{}",
+                lang.t(
+                    "用法: guardvet --help | guardvet --version（无多余参数，未知参数不静默忽略）",
+                    "Usage: guardvet --help | guardvet --version (no extra arguments; unknown arguments are not ignored)",
+                )
+            );
+            2
+        }
         "doctor" => match rest {
             [] => doctor(lang, false),
-            [a] if a == "--json" => doctor(lang, true),
+            [a] if a.to_str() == Some("--json") => doctor(lang, true),
             _ => {
                 esayln!(
                     "{}",
@@ -3206,13 +3257,23 @@ fn run(lang: Lang, args: &[String]) -> i32 {
                 2
             }
         },
-        "audit" if rest.first().map(|s| s.as_str()) != Some("allow") => {
-            let (out, code) = audit::execute(rest, lang);
-            sayln!("{}", out);
-            code
+        "audit" if rest.first().and_then(|s| s.to_str()) != Some("allow") => {
+            match utf8_args(lang, rest, "audit") {
+                Ok(rest) => {
+                    let (out, code) = audit::execute(&rest, lang);
+                    sayln!("{}", out);
+                    code
+                }
+                Err(code) => code,
+            }
         }
-        "install" => install_cmd(lang, rest, false),
-        "uninstall" => install_cmd(lang, rest, true),
+        "install" | "uninstall" => {
+            let cmd = cmd.to_str().unwrap_or("");
+            match utf8_args(lang, rest, cmd) {
+                Ok(rest) => install_cmd(lang, &rest, cmd == "uninstall"),
+                Err(code) => code,
+            }
+        }
         "mcp" => {
             if rest.is_empty() {
                 mcp_server(lang)
@@ -3252,7 +3313,8 @@ fn run(lang: Lang, args: &[String]) -> i32 {
                 );
                 2
             } else {
-                image_guide(rest.first().map(|s| s.as_str()), lang)
+                let what = rest.first().map(|s| s.to_string_lossy().into_owned());
+                image_guide(what.as_deref(), lang)
             }
         }
         _ => match route(args) {
@@ -3260,7 +3322,12 @@ fn run(lang: Lang, args: &[String]) -> i32 {
             Err(()) => {
                 // check/make 是已知的一级命令、只是缺/错二级子命令，
                 // 报「未知子命令 `check`」会误导用户以为命令不存在。
-                let msg = match cmd.as_str() {
+                let shown = args
+                    .iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<String>>()
+                    .join(" ");
+                let msg = match cmd.to_str().unwrap_or("") {
                     "check" => lang
                         .t(
                             "用法: guardvet check archive|office|svg|csv <文件> [参数...]\n",
@@ -3275,8 +3342,8 @@ fn run(lang: Lang, args: &[String]) -> i32 {
                         .to_string(),
                     _ => lang
                         .t(
-                            &format!("未知子命令 `{}`。\n", args.join(" ")),
-                            &format!("Unknown subcommand `{}`.\n", args.join(" ")),
+                            &format!("未知子命令 `{}`。\n", shown),
+                            &format!("Unknown subcommand `{}`.\n", shown),
                         )
                         .to_string(),
                 };
@@ -3294,8 +3361,8 @@ fn run(lang: Lang, args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn v(parts: &[&str]) -> Vec<String> {
-        parts.iter().map(|s| s.to_string()).collect()
+    fn v(parts: &[&str]) -> Vec<OsString> {
+        parts.iter().map(OsString::from).collect()
     }
 
     #[test]

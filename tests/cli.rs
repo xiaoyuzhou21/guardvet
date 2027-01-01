@@ -1488,3 +1488,67 @@ fn closed_stdout_pipe_no_panic_keeps_exit_code() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("panicked"), "stderr: {err}");
 }
+
+/// 非 UTF-8 参数（GBK 字节文件名等）不能 panic 崩溃：转发命令把
+/// 原始字节原样交给底层工具，内部命令明确报错退出 2。此前
+/// env::args() 遇非 UTF-8 直接 panic + panic=abort 退出 134。
+#[cfg(unix)]
+#[test]
+fn non_utf8_args_forward_verbatim_and_internal_cmds_error_not_panic() {
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-nonutf8");
+    let fake = dir.join("unpackvet");
+    // 把收到的第 2 个参数（文件名）以十六进制打印，验原始字节未被改写。
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nprintf '%s' \"$2\" | od -An -tx1 | tr -d ' \\n'\necho\nexit 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-nonutf8");
+    let bad_name = std::ffi::OsString::from_vec(b"\xff\xfe.zip".to_vec());
+    let out = guardvet()
+        .arg("check")
+        .arg("archive")
+        .arg(&bad_name)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .env("HOME", &home)
+        .output()
+        .expect("run guardvet non-utf8 forward");
+    assert_eq!(out.status.code(), Some(3), "status: {:?}", out.status);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "fffe2e7a6970",
+        "原始字节应原样转发"
+    );
+    // 内部命令 audit 收到非 UTF-8 参数：明确报错退出 2，不崩溃。
+    let out = guardvet()
+        .arg("audit")
+        .arg(&bad_name)
+        .output()
+        .expect("run guardvet non-utf8 audit");
+    assert_eq!(out.status.code(), Some(2), "status: {:?}", out.status);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("UTF-8"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    // 未知非 UTF-8 子命令同样退出 2，不崩溃。
+    let out = guardvet()
+        .arg(&bad_name)
+        .output()
+        .expect("run guardvet non-utf8 unknown");
+    assert_eq!(out.status.code(), Some(2), "status: {:?}", out.status);
+}
+
+#[test]
+fn help_and_version_reject_extra_args() {
+    for args in [
+        &["--help", "bogus"][..],
+        &["--version", "bogus"][..],
+        &["help", "check"][..],
+    ] {
+        let (code, _, err) = run(args);
+        assert_eq!(code, 2, "{args:?}");
+        assert!(err.contains("用法: guardvet"), "{args:?}: {err}");
+    }
+}
