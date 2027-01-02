@@ -5,7 +5,7 @@ license: MIT
 compatibility: "需要 guardvet 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，guardvet 本身不内嵌检查逻辑。Requires the guardvet binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.5.18"
+  version: "0.5.19"
   homepage: "https://github.com/xiaoyuzhou21/guardvet"
 ---
 
@@ -49,7 +49,7 @@ guardvet doctor --json   # 机器读清单（manifest/1）
 
 ## 工作流（每次都这样走）
 
-1. **先 doctor**：确认目标工具已装。缺失（退出码 127）≠ 检查通过；
+1. **先 doctor**：确认目标工具已装。缺失/异常（doctor 退出码 1）≠ 检查通过；
    把安装命令给用户，或在用户已授权安装时执行，装完复跑 doctor。
 2. **按场景路由**：用下表选子命令；机器读优先加 `--json`
    （支持的工具）。参数除 `--lang zh|en` 外原样转发，
@@ -157,7 +157,7 @@ mojivet, allowvet, ingestvet, receiptvet, probevet, ctxscrub,
 coursevet, dioramafit, routeposter, plus the metamop / dragpic-studio
 web tools. Install this Skill with `npx skills add xiaoyuzhou21/guardvet`,
 install the binary with `cargo install guardvet` or a verified Release
-download, then run `guardvet doctor` first. A missing tool (exit 127) is
+download, then run `guardvet doctor` first. A missing/broken tool (doctor exit 1) is
 never a passed check, and a clean report means "no known problem
 patterns found", not a safety guarantee. pipefit stays independent
 (descfit merged into `pipefit describe`); vetkit-skills is the

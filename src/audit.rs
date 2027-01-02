@@ -210,9 +210,9 @@ struct Entry {
 /// 返回（退出码， 输出， 输出不完整）。超时 code=124；工具已退出但
 /// 后代占管道时退出码如实保留、但 incomplete=true，状态记 error 不算
 /// pass——输出可能没收全，不能拿半截报告当检查通过。
-fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String, bool, bool) {
+fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String, bool, bool, bool) {
     let Some(prog) = locate(bin) else {
-        return (127, String::new(), false, false);
+        return (127, String::new(), false, false, false);
     };
     let mut argv: Vec<String> = prefix.iter().map(|s| s.to_string()).collect();
     // `-` 开头的文件名（如 `-dash.zip`，经 `audit -- -dash.zip` 传入）
@@ -226,7 +226,7 @@ fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String,
     crate::append_lang(&mut argv, lang);
     let cap = match run_captured(&prog, &argv, 200_000) {
         Ok(c) => c,
-        Err(e) => return (3, e, false, false),
+        Err(e) => return (3, e, false, false, false),
     };
     let mut text = String::new();
     // 超时/不完整说明放最前：detail 只留前 400 字，放后面会被截掉。
@@ -253,7 +253,18 @@ fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String,
             "Tool output exceeded the 200000-byte capture cap and was truncated: output_sha256 covers only the captured part, not the full output.\n",
         ));
     }
-    text.push_str(&String::from_utf8_lossy(&cap.stdout));
+    // 传了 --json 就必须验输出：工具输出垃圾/空却 exit 0 时门禁
+    // 不能只信退出码（错位/垫片工具会假通过并污染证据账本）。
+    let stdout_text = String::from_utf8_lossy(&cap.stdout);
+    let json_ok = cap.truncated
+        || (!stdout_text.trim().is_empty() && parse_json_strict(stdout_text.trim()).is_some());
+    if !json_ok && cap.code == 0 {
+        text.push_str(lang.t(
+            "工具 --json 输出不是可解析的 JSON，未按通过处理。\n",
+            "Tool --json output is not parseable JSON; not treated as pass.\n",
+        ));
+    }
+    text.push_str(&stdout_text);
     if !cap.stderr.is_empty() {
         text.push_str(&String::from_utf8_lossy(&cap.stderr));
     }
@@ -262,6 +273,7 @@ fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String,
         text,
         cap.pipe_held && !cap.timed_out,
         cap.truncated,
+        json_ok,
     )
 }
 
@@ -1065,6 +1077,24 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
     };
     let mut entries = Vec::new();
     for file in &files {
+        if std::fs::metadata(file).is_err() {
+            entries.push(Entry {
+                file: file.clone(),
+                tool: None,
+                status: "error",
+                exit: None,
+                file_sha256: None,
+                output_sha256: None,
+                output_truncated: false,
+                detail: lang
+                    .t(
+                        "文件不存在或读不了，未检查",
+                        "file does not exist or is unreadable, not checked",
+                    )
+                    .to_string(),
+            });
+            continue;
+        }
         if std::fs::metadata(file)
             .map(|m| !m.is_file())
             .unwrap_or(false)
@@ -1118,13 +1148,14 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                         detail: install_hint(tool(bin), lang),
                     });
                 } else {
-                    let (code, out, incomplete, truncated) = run_tool(bin, prefix, file, lang);
+                    let (code, out, incomplete, truncated, json_ok) =
+                        run_tool(bin, prefix, file, lang);
                     // 检查后复算哈希：哈希在检查前算、工具跑完不
                     // 复核的话，检查期间换文件能把 pass 绑到没被
                     // 检查过的字节上（TOCTOU）。变了就记 error，
                     // 证据不为任何一版背书。
                     let changed = sha256_file(Path::new(file)) != file_sha256;
-                    let status = if changed {
+                    let status = if changed || (!json_ok && code == 0) || file_sha256.is_none() {
                         "error"
                     } else {
                         match (code, incomplete) {
@@ -1290,11 +1321,14 @@ mod tests {
         assert!(dispatch(".zip").is_none());
         assert!(dispatch("a.zip/b").is_none());
         assert_eq!(dispatch("dir/a.csv").unwrap().0, "mojivet");
-        let (out, code) = execute(&["x.rar".to_string()], Lang::Zh);
+        let rar = std::env::temp_dir().join(format!("gv-x-{}.rar", std::process::id()));
+        std::fs::write(&rar, b"x").unwrap();
+        let rar = rar.display().to_string();
+        let (out, code) = execute(std::slice::from_ref(&rar), Lang::Zh);
         assert_eq!(code, 1); // skipped 不算通过
         assert!(out.contains("skipped"));
         let (_, code) = execute(
-            &["--policy".into(), "report-only".into(), "x.rar".into()],
+            &["--policy".into(), "report-only".into(), rar.clone()],
             Lang::Zh,
         );
         assert_eq!(code, 0);
@@ -1305,6 +1339,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gv-audit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ledger = dir.join("e.jsonl");
+        let rar = dir.join("x.rar");
+        std::fs::write(&rar, b"x").unwrap();
+        let rar = rar.display().to_string();
         let _ = std::fs::remove_file(&ledger);
         for _ in 0..2 {
             let (_, _) = execute(
@@ -1313,7 +1350,7 @@ mod tests {
                     "report-only".into(),
                     "--evidence".into(),
                     ledger.display().to_string(),
-                    "x.rar".into(),
+                    rar.clone(),
                 ],
                 Lang::Zh,
             );
@@ -1332,7 +1369,7 @@ mod tests {
                 "report-only".into(),
                 "--evidence".into(),
                 ledger.display().to_string(),
-                "x.rar".into(),
+                rar.clone(),
             ],
             Lang::Zh,
         );
@@ -1360,6 +1397,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gv-audit-empty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ledger = dir.join("e.jsonl");
+        let rar = dir.join("x.rar");
+        std::fs::write(&rar, b"x").unwrap();
+        let rar = rar.display().to_string();
         std::fs::write(&ledger, "").unwrap();
         let (out, code) = verify_evidence(&ledger.display().to_string(), Lang::Zh);
         assert_eq!(code, 1); // 空账本 verify 非零（issue #4）
@@ -1371,7 +1411,7 @@ mod tests {
                 "strict".into(),
                 "--evidence".into(),
                 ledger.display().to_string(),
-                "x.rar".into(),
+                rar.clone(),
             ],
             Lang::Zh,
         );
@@ -1385,7 +1425,7 @@ mod tests {
                 "report-only".into(),
                 "--evidence".into(),
                 ledger.display().to_string(),
-                "x.rar".into(),
+                rar.clone(),
             ],
             Lang::Zh,
         );
@@ -1402,6 +1442,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gv-audit-nonl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ledger = dir.join("e.jsonl");
+        let rar = dir.join("x.rar");
+        std::fs::write(&rar, b"x").unwrap();
+        let rar = rar.display().to_string();
         let _ = std::fs::remove_file(&ledger);
         let args = |ledger: &std::path::Path| {
             vec![
@@ -1409,7 +1452,7 @@ mod tests {
                 "report-only".to_string(),
                 "--evidence".to_string(),
                 ledger.display().to_string(),
-                "x.rar".to_string(),
+                rar.clone(),
             ]
         };
         let (_, code) = execute(&args(&ledger), Lang::Zh);

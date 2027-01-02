@@ -14,7 +14,7 @@
 > routing to the independently installed tools. Chinese by
 > default, `--lang en` for English. It embeds no checking logic;
 > a missing tool (exit 127) is never a passed check, and a clean
-> report is not a safety guarantee. Not affiliated with guardvet.dev.
+> report is not a safety guarantee. Not affiliated with vetkit.dev.
 
 四个入口 / Four entry points: App（预编译包）· Skill · MCP · CLI。
 选一个装即可，四者路由到同一批工具。

@@ -88,6 +88,7 @@ impl Lang {
 /// 原样保留转发给底层工具，绝不像 env::args() 那样 panic 崩溃。
 fn extract_lang(args: &[OsString]) -> Result<(Lang, Vec<OsString>), ()> {
     let mut lang = Lang::Zh;
+    let mut seen_lang = false;
     let mut rest = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
@@ -98,11 +99,32 @@ fn extract_lang(args: &[OsString]) -> Result<(Lang, Vec<OsString>), ()> {
             rest.extend(args[i..].iter().cloned());
             break;
         }
-        if a.to_str() == Some("--lang") {
+        // 带值选项的值不是 guardvet 开关：--out --lang 时 --lang 是
+        // 输出文件名，不能抽走。已知带值选项后的 token 原样保留。
+        if matches!(
+            a.to_str(),
+            Some("--out" | "--output" | "--evidence" | "--policy" | "--expect-head" | "--seed")
+        ) {
+            rest.push(a.clone());
+            if let Some(v) = args.get(i + 1) {
+                rest.push(v.clone());
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if a.to_str() == Some("--lang") {
+            if seen_lang {
+                return Err(());
+            }
+            seen_lang = true;
             let v = args.get(i + 1).and_then(|v| v.to_str()).ok_or(())?;
             lang = parse_lang(v)?;
             i += 2;
         } else if let Some(v) = a.to_str().and_then(|a| a.strip_prefix("--lang=")) {
+            if seen_lang {
+                return Err(());
+            }
+            seen_lang = true;
             lang = parse_lang(v)?;
             i += 1;
         } else {
@@ -297,7 +319,7 @@ pub(crate) fn install_hint(t: &Tool, lang: Lang) -> String {
 pub(crate) fn locate(bin: &str) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(path) = env::var_os("PATH") {
-        dirs.extend(env::split_paths(&path));
+        dirs.extend(env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()));
     }
     if let Some(home) = home_dir() {
         dirs.push(home.join(".local").join("bin"));
@@ -494,6 +516,15 @@ fn course_script() -> Option<PathBuf> {
     if let Some(p) = locate("coursevet") {
         return Some(p);
     }
+    if let Ok(dir) = env::var("COURSEVET_SKILLS_DIR") {
+        let p = PathBuf::from(dir)
+            .join("coursevet")
+            .join("scripts")
+            .join("coursevet.py");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     let home = home_dir()?;
     for base in [
         home.join(".claude").join("skills"),
@@ -502,15 +533,6 @@ fn course_script() -> Option<PathBuf> {
         home.join(".config").join("skills"),
     ] {
         let p = base.join("coursevet").join("scripts").join("coursevet.py");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Ok(dir) = env::var("COURSEVET_SKILLS_DIR") {
-        let p = PathBuf::from(dir)
-            .join("coursevet")
-            .join("scripts")
-            .join("coursevet.py");
         if p.is_file() {
             return Some(p);
         }
@@ -874,7 +896,8 @@ fn probe_version(path: &Path) -> Probe {
     let parse = |bytes: &[u8]| -> Option<String> {
         let text = String::from_utf8_lossy(bytes);
         let line = text.lines().next()?.trim().to_string();
-        if line.is_empty() {
+        // 版本行必须含数字：打印错误行后慢失败的坏工具不能假就绪。
+        if line.is_empty() || !line.chars().any(|c| c.is_ascii_digit()) {
             None
         } else {
             Some(line)
@@ -1223,6 +1246,7 @@ struct Parser<'a> {
     /// 配置合并专用：任一层级重复键即拒绝（主流解析器 last-wins，
     /// 只改第一个键会假成功）。MCP 请求不走这条，信封层单独查。
     strict_duplicates: bool,
+    nodes: usize,
 }
 
 /// JSON 嵌套深度上限：MCP 请求与 agent 配置都经此解析，深嵌套输入
@@ -1240,7 +1264,8 @@ impl<'a> Parser<'a> {
         self.b.get(self.i).copied()
     }
     fn value(&mut self) -> Option<Json> {
-        if self.depth > MAX_JSON_DEPTH {
+        self.nodes += 1;
+        if self.nodes > 200_000 || self.depth > MAX_JSON_DEPTH {
             return None;
         }
         match self.peek()? {
@@ -1448,6 +1473,7 @@ fn parse_json_mode(s: &str, strict_duplicates: bool) -> Option<Json> {
         i: 0,
         depth: 0,
         strict_duplicates,
+        nodes: 0,
     };
     let v = p.value()?;
     p.ws();
@@ -1994,10 +2020,29 @@ fn mcp_handle(req: &Json, lang: Lang) -> Option<String> {
         }
     };
     // 顶层重复键：id 重复时不知道回哪个，回 null；其余回合法 id。
-    let valid_id = |v: &Json| matches!(v, Json::Str(_) | Json::Num(_));
-    let mut seen: Vec<&str> = Vec::new();
+    let valid_id = |v: &Json| match v {
+        Json::Str(_) => true,
+        Json::Num(n) => !n.contains(['.', 'e', 'E']),
+        _ => false,
+    };
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for (k, _) in pairs {
-        if seen.contains(&k.as_str()) {
+        if !matches!(k.as_str(), "jsonrpc" | "id" | "method" | "params") {
+            let id = req
+                .get("id")
+                .filter(|v| valid_id(v))
+                .cloned()
+                .unwrap_or(Json::Null);
+            return Some(rpc_error(
+                &id,
+                -32600,
+                &format!(
+                    "invalid request: unknown top-level key `{}` / 未知顶层键 `{}`",
+                    k, k
+                ),
+            ));
+        }
+        if seen.contains(k.as_str()) {
             let id = if k == "id" {
                 Json::Null
             } else {
@@ -2012,7 +2057,7 @@ fn mcp_handle(req: &Json, lang: Lang) -> Option<String> {
                 &format!("invalid request: duplicate key `{}` / 重复键 `{}`", k, k),
             ));
         }
-        seen.push(k.as_str());
+        seen.insert(k.as_str());
     }
     let id_opt = req.get("id");
     if let Some(id) = id_opt {

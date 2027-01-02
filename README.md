@@ -145,7 +145,7 @@ shields 端点 JSON），贴一行进 README 即可。
 
 ## English
 
-**guardvet — a safety-check toolbox for agents. Check before you act.** Flagships: pipefit (skill-pack lint), unpackvet (archive vetting), ctxscrub (context governance). One binary, one MCP server, one routing Skill. Chinese by default, `--lang en` for English. Not affiliated with guardvet.dev.
+**guardvet — a safety-check toolbox for agents. Check before you act.** Flagships: pipefit (skill-pack lint), unpackvet (archive vetting), ctxscrub (context governance). One binary, one MCP server, one routing Skill. Chinese by default, `--lang en` for English. Not affiliated with vetkit.dev.
 
 guardvet is an aggregation layer: subcommands forward to the independently installed tools and pass through arguments and exit codes verbatim. If a tool is missing, guardvet prints a one-line install command instead of pretending to run. It embeds no checking logic of its own.
 

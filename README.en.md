@@ -8,7 +8,7 @@
 
 ## Get guardvet · four ways in, pick one
 
-1. **Visual app (no terminal)** — drag a file, click a button, get the check; it also auto-detects skills/MCP servers installed in your local agent apps for tick-and-check audits with fix suggestions (read-only local scan, MCP listed by name only, secrets never shown). Go to the [Releases page](https://github.com/xiaoyuzhou21/guardvet/releases) and pick the file for your system from the `app-v*` release. **The app is unsigned / not notarized**, so your OS may block the first launch (see the table below) — only download it from this repo's Releases.
+1. **Visual app (no terminal)** — drag a file, click a button, get the check; it also auto-detects skills/MCP servers installed in your local agent apps for tick-and-check audits with fix suggestions (read-only local scan, MCP listed by name only, secrets never shown). Go to the [Releases page](https://github.com/xiaoyuzhou21/guardvet/releases) and pick the file for your system from the latest release (installers and CLI packages share one page). **The app is unsigned / not notarized**, so your OS may block the first launch (see the table below) — only download it from this repo's Releases.
 2. **Main Skill (routing playbook for agents)** — teaches an agent which check to run when and how to read exit codes: `npx skills add xiaoyuzhou21/guardvet`. The Skill is only the playbook; the checks themselves run through the CLI and the individual tools.
 3. **Main MCP (tool interface for agents)** — install the CLI below first, then paste this JSON into your MCP config; one server aggregates every tool: `{"mcpServers":{"guardvet":{"command":"guardvet","args":["mcp"]}}}`
 4. **CLI (terminal / scripts / CI)** — one-line script or cargo, then run `guardvet doctor` to see which tools are still missing:
@@ -22,7 +22,7 @@
 
 ### Download table: what each file is for
 
-File names are whatever the `app-v*` release on the [Releases page](https://github.com/xiaoyuzhou21/guardvet/releases) actually lists:
+File names are whatever the latest release on the [Releases page](https://github.com/xiaoyuzhou21/guardvet/releases) actually lists:
 
 | File | Platform | What it is / how to use it |
 |---|---|---|

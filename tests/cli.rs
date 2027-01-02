@@ -844,7 +844,9 @@ fn audit_rejects_duplicate_and_mixed_args_and_hints_missing_tool() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(!cwd.join("--json").exists(), "ledger named --json created");
-    let (code, out, _) = run_isolated(&["audit", "x.svg"]);
+    let svg = temp_dir("audit-missing").join("x.svg");
+    std::fs::write(&svg, "<svg/>").unwrap();
+    let (code, out, _) = run_isolated(&["audit", svg.to_str().unwrap()]);
     assert_eq!(code, 1, "missing tool must not pass: {out}");
     assert!(out.contains("missing"), "{out}");
     assert!(
@@ -1803,7 +1805,7 @@ fn audit_ledger_deleted_during_check_fails() {
     std::fs::write(&zip, "data").unwrap();
     let ledger = dir.join("led.jsonl");
     let fake = dir.join("unpackvet");
-    std::fs::write(&fake, "#!/bin/sh\necho ok\nexit 0\n").unwrap();
+    std::fs::write(&fake, "#!/bin/sh\necho '{}'\nexit 0\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = temp_dir("audit-ledger-home");
     let run_audit = |dir: &PathBuf| {
@@ -1822,7 +1824,7 @@ fn audit_ledger_deleted_during_check_fails() {
     std::fs::write(
         &fake,
         format!(
-            "#!/bin/sh\n/bin/rm -f '{}'\necho ok\nexit 0\n",
+            "#!/bin/sh\n/bin/rm -f '{}'\necho '{{}}'\nexit 0\n",
             ledger.display()
         ),
     )

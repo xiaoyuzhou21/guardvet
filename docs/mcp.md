@@ -194,14 +194,14 @@ and is not a guardvet subcommand or MCP tool.
 ## 6. 提交备料清单：MCP Registry + Glama / Submission checklist
 
 仓内备料已就绪：根目录 `server.json`（Registry 元数据，
-`io.github.xiaoyuzhou21/guardvet`，版本 0.2.0，中英描述，
+`io.github.xiaoyuzhou21/guardvet`，版本 0.5.19，中英描述，
 cargo 包 + `mcp` 参数）、`glama.json`（maintainers +
 同步的版本与中英描述）、本页与 README 的 MCP 段、
 README 里可见的 `mcp-name: io.github.xiaoyuzhou21/guardvet`
 所有权标记行。
 
 Prepared in-repo: `server.json` (registry metadata, version
-0.2.0, bilingual description, cargo package with the `mcp`
+0.5.19, bilingual description, cargo package with the `mcp`
 argument), `glama.json` (maintainers plus synced version and
 bilingual descriptions), this page, and the visible
 `mcp-name: io.github.xiaoyuzhou21/guardvet` ownership marker in the
@@ -210,12 +210,12 @@ HTML comments).
 
 ### 提交前必须先对齐（不登录也能做）/ Align before submitting
 
-- [ ] guardvet 本体升到 **0.2.0** 并发布：Cargo 版本、crates.io
+- [ ] guardvet 本体升到 **0.5.19** 并发布：Cargo 版本、crates.io
       包、GitHub Release 三处与 `server.json` 的 `version` /
       `packages[0].version` 一致。Registry 校验包版本与
       所有权标记，版本对不上或包未发布都会被拒；
       已发布版本不可改，错了只能发新版。
-- [ ] crates.io 上的 0.2.0 包 README 里带可见的
+- [ ] crates.io 上的 0.5.19 包 README 里带可见的
       `mcp-name: io.github.xiaoyuzhou21/guardvet` 行
       （与 `server.json` 的 `name` 逐字一致）。
 - [ ] 本地验证：`server.json` / `glama.json` JSON 合法；
@@ -238,7 +238,7 @@ Registry（官方 MCP Registry，仍为 preview，发布前复核其文档）：
    `io.github.xiaoyuzhou21/*` 命名空间归本人所有，
    只能本人登录完成。
 3. 运行 `mcp-publisher publish` 提交 `server.json`。
-4. 发布后到 Registry 核对条目（名称、0.2.0、cargo 包、
+4. 发布后到 Registry 核对条目（名称、0.5.19、cargo 包、
    中英描述），并把条目链接补回 README / 本页。
 
 Glama：
