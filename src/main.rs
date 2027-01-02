@@ -1447,6 +1447,16 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
         }
         if t.file_arg {
             match a.get("file") {
+                Some(Json::Str(f)) if f == "-" => {
+                    return bad(
+                        "file 不能是 `-`（stdin 约定）：请给真实文件路径 / file must be a real path, not `-`",
+                    )
+                }
+                // file 是类型化路径参数不是开关：`-h`/`--help`/`--fix`
+                // 这类文件名直接转发会被底层工具（或 check_csv 的
+                // --fix 路由）当开关吞掉，文件没查却回 exit 0 假成功。
+                // 加 ./ 前缀按路径解析，与 audit 分发同规矩。
+                Some(Json::Str(f)) if f.starts_with('-') => extra.push(format!("./{}", f)),
                 Some(Json::Str(f)) => extra.push(f.clone()),
                 Some(_) => return bad("file 必须是字符串 / file must be a string"),
                 None => {}
@@ -2201,7 +2211,25 @@ fn parse_toml_dotted_key(s: &str) -> Option<Vec<String>> {
                         b'n' => out.push('\n'),
                         b't' => out.push('\t'),
                         b'r' => out.push('\r'),
-                        other => out.push(other as char),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        // \u0067 就是 g：转义键与目标键等价，必须真解码，
+                        // 否则认不出已有 [mcp_servers.guardvet] 段、
+                        // 再追加一份重复表把整个 config.toml 写坏还报成功。
+                        b'u' | b'U' => {
+                            let digits = if b[i] == b'u' { 4 } else { 8 };
+                            let hex = s.get(i + 1..i + 1 + digits)?;
+                            if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                                return None;
+                            }
+                            let cp = u32::from_str_radix(hex, 16).ok()?;
+                            out.push(char::from_u32(cp)?);
+                            i += digits;
+                        }
+                        // TOML 不认的转义是坏配置：拒绝，不按字面猜。
+                        _ => return None,
                     }
                     i += 1;
                 } else {
@@ -2804,21 +2832,36 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
 }
 
 /// 解析 SKILL.md frontmatter（首个 --- 块）里的 name 值。
+/// Skill 身份只认 frontmatter 顶层（无缩进）的 `name:`。嵌套映射
+/// （`metadata:` 下的 `name: guardvet`）或块标量里的同名行不是
+/// Skill 名——此前 trim 后匹配会误认，卸载时无备份删掉用户自己的
+/// SKILL.md。frontmatter 未闭合、顶层 name 重复出现都判不出身份
+/// （返回 None，卸载保留文件），不猜。
 fn skill_frontmatter_name(text: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()?.trim() != "---" {
         return None;
     }
+    let mut name: Option<String> = None;
     for line in lines {
-        let line = line.trim();
-        if line == "---" {
-            break;
+        if line.trim() == "---" {
+            return name;
         }
+        // 顶层键行首即键名；有缩进的是嵌套/块标量内容，不参与判定。
         if let Some(v) = line.strip_prefix("name:") {
-            return Some(v.trim().trim_matches('"').trim_matches('\'').to_string());
+            if name.is_some() {
+                return None; // 重复顶层 name：身份含糊，不删
+            }
+            let v = v.trim();
+            let v = v
+                .strip_prefix('"')
+                .and_then(|x| x.strip_suffix('"'))
+                .or_else(|| v.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+                .unwrap_or(v);
+            name = Some(v.to_string());
         }
     }
-    None
+    None // frontmatter 未闭合：不认
 }
 
 fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
@@ -3719,5 +3762,58 @@ mod tests {
                 assert!(h.contains(kw), "help missing {}", kw);
             }
         }
+    }
+
+    #[test]
+    fn skill_identity_top_level_name_only() {
+        // 嵌套 metadata.name 不是 Skill 名：卸载不得误删用户文件
+        assert_eq!(
+            skill_frontmatter_name(
+                "---\ndescription: mine\nmetadata:\n  name: guardvet\nname: my-own\n---\nbody\n"
+            )
+            .as_deref(),
+            Some("my-own")
+        );
+        // 块标量里的缩进 name 行同样不算
+        assert_eq!(
+            skill_frontmatter_name("---\ndescription: |\n  name: guardvet\nname: mine\n---\n")
+                .as_deref(),
+            Some("mine")
+        );
+        // 真 guardvet Skill 照常认出（含引号值）
+        assert_eq!(
+            skill_frontmatter_name("---\nname: guardvet\ndescription: x\n---\n").as_deref(),
+            Some("guardvet")
+        );
+        assert_eq!(
+            skill_frontmatter_name("---\nname: \"guardvet\"\n---\n").as_deref(),
+            Some("guardvet")
+        );
+        // 未闭合 frontmatter / 重复顶层 name：判不出身份，不删
+        assert_eq!(skill_frontmatter_name("---\nname: guardvet\n"), None);
+        assert_eq!(
+            skill_frontmatter_name("---\nname: guardvet\nname: other\n---\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn codex_toml_escaped_quoted_key_recognized() {
+        // \\u0067 就是 g：转义表头与 [mcp_servers.guardvet] 等价，
+        // 必须认出并整段替换，不能再追加一份重复表写坏配置。
+        let existing =
+            "[\"mcp_servers\".\"\\u0067uardvet\"]\ncommand = \"old\"\nargs = [\"mcp\"]\n";
+        let merged = merge_codex_toml(existing).expect("escaped header must merge");
+        assert_eq!(
+            merged.matches("[mcp_servers.guardvet]").count(),
+            1,
+            "{}",
+            merged
+        );
+        assert!(!merged.contains("old"), "{}", merged);
+        let removed = remove_codex_toml(existing).expect("escaped header must remove");
+        assert!(removed.is_some(), "uninstall must find the entry");
+        // 非法转义是坏 TOML：拒绝，不按字面猜
+        assert!(merge_codex_toml("[\"mcp_servers\".\"\\qguardvet\"]\ncommand = \"x\"\n").is_err());
     }
 }

@@ -201,23 +201,32 @@ struct Entry {
     exit: Option<i32>,
     file_sha256: Option<String>,
     output_sha256: Option<String>,
+    /// 工具输出超过捕获上限被截断：output_sha256 只覆盖已捕获
+    /// 部分，必须在报告/账本里明示，不能冒充全量输出哈希。
+    output_truncated: bool,
     detail: String,
 }
 
 /// 返回（退出码， 输出， 输出不完整）。超时 code=124；工具已退出但
 /// 后代占管道时退出码如实保留、但 incomplete=true，状态记 error 不算
 /// pass——输出可能没收全，不能拿半截报告当检查通过。
-fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String, bool) {
+fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String, bool, bool) {
     let Some(prog) = locate(bin) else {
-        return (127, String::new(), false);
+        return (127, String::new(), false, false);
     };
     let mut argv: Vec<String> = prefix.iter().map(|s| s.to_string()).collect();
-    argv.push(file.to_string());
+    // `-` 开头的文件名（如 `-dash.zip`，经 `audit -- -dash.zip` 传入）
+    // 直接转发会被底层工具当开关吞掉；加 ./ 前缀让它按路径解析。
+    argv.push(if file.starts_with('-') {
+        format!("./{}", file)
+    } else {
+        file.to_string()
+    });
     argv.push("--json".to_string());
     crate::append_lang(&mut argv, lang);
     let cap = match run_captured(&prog, &argv, 200_000) {
         Ok(c) => c,
-        Err(e) => return (3, e, false),
+        Err(e) => return (3, e, false, false),
     };
     let mut text = String::new();
     // 超时/不完整说明放最前：detail 只留前 400 字，放后面会被截掉。
@@ -238,11 +247,22 @@ fn run_tool(bin: &str, prefix: &[&str], file: &str, lang: Lang) -> (i32, String,
             "Tool exited but a descendant still holds the output pipe; output may be incomplete, not treated as pass.\n",
         ));
     }
+    if cap.truncated {
+        text.push_str(lang.t(
+            "工具输出超过 200000 字节捕获上限已截断：output_sha256 只覆盖已捕获部分，不是全量输出哈希。\n",
+            "Tool output exceeded the 200000-byte capture cap and was truncated: output_sha256 covers only the captured part, not the full output.\n",
+        ));
+    }
     text.push_str(&String::from_utf8_lossy(&cap.stdout));
     if !cap.stderr.is_empty() {
         text.push_str(&String::from_utf8_lossy(&cap.stderr));
     }
-    (cap.code, text, cap.pipe_held && !cap.timed_out)
+    (
+        cap.code,
+        text,
+        cap.pipe_held && !cap.timed_out,
+        cap.truncated,
+    )
 }
 
 fn verdict(entries: &[Entry], policy: Policy) -> (bool, i32) {
@@ -258,7 +278,11 @@ fn verdict(entries: &[Entry], policy: Policy) -> (bool, i32) {
         // strict 额外要求：每条都有被审文件全量哈希（证据可复核），
         // 哈希缺失（文件读不了）算不完整、不通过。
         Policy::Strict => {
-            let no_hash = entries.iter().any(|e| e.file_sha256.is_none());
+            // strict 是证据级门禁：输出被截断时 output_sha256 不是
+            // 全量哈希，证据不完整，与文件哈希缺失同等不通过。
+            let no_hash = entries
+                .iter()
+                .any(|e| e.file_sha256.is_none() || e.output_truncated);
             (
                 !bad && !incomplete && !no_hash,
                 if bad || incomplete || no_hash { 1 } else { 0 },
@@ -337,7 +361,9 @@ fn valid_record(v: &Json) -> bool {
         return false;
     }
     entries.iter().all(|e| {
-        exact_keys(
+        // output_truncated 是后加字段：旧账本（无此字段）仍可复核，
+        // 新账本带此字段且必须是布尔；其它字段集合一律拒绝。
+        (exact_keys(
             e,
             &[
                 "file",
@@ -349,6 +375,20 @@ fn valid_record(v: &Json) -> bool {
             ],
         )
         .is_some()
+            || (exact_keys(
+                e,
+                &[
+                    "file",
+                    "tool",
+                    "status",
+                    "exit",
+                    "file_sha256",
+                    "output_sha256",
+                    "output_truncated",
+                ],
+            )
+            .is_some()
+                && matches!(e.get("output_truncated"), Some(Json::Bool(_)))))
             && matches!(e.get("file"), Some(Json::Str(_)))
             && match e.get("tool") {
                 Some(Json::Null) => true,
@@ -969,6 +1009,7 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                 exit: None,
                 file_sha256: None,
                 output_sha256: None,
+                output_truncated: false,
                 detail: lang
                     .t(
                         "非普通文件，未检查（FIFO/设备/目录不读）",
@@ -987,6 +1028,7 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                 exit: None,
                 file_sha256,
                 output_sha256: None,
+                output_truncated: false,
                 detail: lang
                     .t(
                         "不支持的扩展名，未检查",
@@ -1003,12 +1045,13 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                         exit: Some(127),
                         file_sha256,
                         output_sha256: None,
+                        output_truncated: false,
                         // 与路由子命令同规矩：缺工具给中文一键安装命令，
                         // 不能只报 missing 让用户自己找装法。
                         detail: install_hint(tool(bin), lang),
                     });
                 } else {
-                    let (code, out, incomplete) = run_tool(bin, prefix, file, lang);
+                    let (code, out, incomplete, truncated) = run_tool(bin, prefix, file, lang);
                     let status = match (code, incomplete) {
                         (0, false) => "pass",
                         (1, false) => "findings",
@@ -1021,6 +1064,7 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                         exit: Some(code),
                         file_sha256,
                         output_sha256: Some(sha256_hex(out.as_bytes())),
+                        output_truncated: truncated,
                         detail: out.chars().take(400).collect(),
                     });
                 }
@@ -1040,7 +1084,7 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
             body.push(',');
         }
         body.push_str(&format!(
-            "{{\"file\":\"{}\",\"tool\":{},\"status\":\"{}\",\"exit\":{},\"file_sha256\":{},\"output_sha256\":{}}}",
+            "{{\"file\":\"{}\",\"tool\":{},\"status\":\"{}\",\"exit\":{},\"file_sha256\":{},\"output_sha256\":{},\"output_truncated\":{}}}",
             json_escape(&e.file),
             e.tool
                 .map(|t| format!("\"{}\"", t))
@@ -1055,6 +1099,7 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                 .as_ref()
                 .map(|h| format!("\"{}\"", h))
                 .unwrap_or_else(|| "null".into()),
+            e.output_truncated,
         ));
     }
     body.push_str("]}");

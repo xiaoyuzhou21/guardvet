@@ -1573,3 +1573,140 @@ fn help_and_version_reject_extra_args() {
         assert!(err.contains("用法: guardvet"), "{args:?}: {err}");
     }
 }
+
+/// audit 输出截断必须明示：工具输出超 200000 字节时报告/账本带
+/// output_truncated:true（output_sha256 只覆盖已捕获部分），strict
+/// 证据门禁不通过；账本仍可复核。`-` 开头文件名经 audit 分发时
+/// 加 ./ 前缀，不被底层工具当开关吞掉。
+#[cfg(unix)]
+#[test]
+fn audit_truncated_output_marked_and_dash_file_not_swallowed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("audit-trunc-bin");
+    let home = temp_dir("audit-trunc-home");
+    // svgvet 假工具：输出 300KB 后 exit 0
+    let fake = dir.join("svgvet");
+    std::fs::write(&fake, "#!/bin/sh\nprintf '%300000s\\n' x\nexit 0\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let svg = dir.join("big.svg");
+    std::fs::write(&svg, "<svg/>").unwrap();
+
+    // standard：exit 0 照常 pass，但截断必须明示
+    let out = guardvet()
+        .args(["audit", "--json"])
+        .arg(&svg)
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout);
+    assert!(stdout.contains("\"output_truncated\":true"), "{}", stdout);
+
+    // strict：证据不完整，不通过；账本本身可复核
+    let ledger = dir.join("led.jsonl");
+    let out = guardvet()
+        .args(["audit", "--policy", "strict", "--evidence"])
+        .arg(&ledger)
+        .arg("--json")
+        .arg(&svg)
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout);
+    assert!(stdout.contains("\"pass\":false"), "{}", stdout);
+    let out = guardvet()
+        .args(["audit", "--verify-evidence"])
+        .arg(&ledger)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ledger with new field must verify"
+    );
+
+    // `-dash.zip`：转发时变 ./-dash.zip，假工具回显参数证明没被吞
+    let fake = dir.join("unpackvet");
+    std::fs::write(&fake, "#!/bin/sh\necho \"ARGS:$@\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("-dash.zip"), "x").unwrap();
+    let out = guardvet()
+        .args(["audit", "--", "-dash.zip"])
+        .current_dir(&dir)
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout);
+    assert!(stdout.contains("./-dash.zip"), "{}", stdout);
+}
+
+/// MCP 类型化 file 参数以 `-` 开头时不能被当开关吞掉：file:"--help"
+/// 此前返回底层工具帮助 + [exit 0] + isError:false，文件根本没查。
+/// 现在加 ./ 前缀按路径转发；file:"-" 明确报错。
+#[cfg(unix)]
+#[test]
+fn mcp_file_dash_prefixed_not_swallowed_as_flag() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("mcp-dash-bin");
+    let home = temp_dir("mcp-dash-home");
+    let fake = dir.join("unpackvet");
+    std::fs::write(&fake, "#!/bin/sh\necho \"ARGS:$@\"\nexit 0\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = guardvet()
+        .arg("mcp")
+        .current_dir(&dir)
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"check_archive","arguments":{{"file":"--help"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"check_archive","arguments":{{"file":"-"}}}}}}"#
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", stdout);
+    assert!(lines[0].contains("./--help"), "{}", lines[0]);
+    assert!(lines[1].contains("[exit 2]"), "{}", lines[1]);
+    assert!(lines[1].contains("\"isError\":true"), "{}", lines[1]);
+}
+
+/// 卸载 Skill 身份只认顶层 name：嵌套 metadata.name: guardvet +
+/// 顶层 name 是用户自己的时，文件必须保留（此前误认后无备份删除）。
+#[test]
+fn uninstall_keeps_skill_with_nested_metadata_name() {
+    let home = temp_dir("uninstall-nested");
+    let skill_md = home.join(".claude/skills/guardvet/SKILL.md");
+    std::fs::create_dir_all(skill_md.parent().unwrap()).unwrap();
+    std::fs::write(
+        &skill_md,
+        "---\ndescription: mine\nmetadata:\n  name: guardvet\nname: my-own-skill\n---\nbody\n",
+    )
+    .unwrap();
+    let out = guardvet()
+        .args(["uninstall", "claude", "--skill-only", "--yes"])
+        .env("GUARDVET_HOME", &home)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(skill_md.exists(), "user skill must be kept");
+}
