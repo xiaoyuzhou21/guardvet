@@ -5,7 +5,7 @@ license: MIT
 compatibility: "需要 guardvet 二进制在 PATH 上（或用 MCP 配置指向其绝对路径）；各检查由已安装的独立 vet 工具执行，guardvet 本身不内嵌检查逻辑。Requires the guardvet binary on PATH; underlying vet tools install separately."
 metadata:
   author: "xiaoyuzhou21"
-  version: "0.5.17"
+  version: "0.5.18"
   homepage: "https://github.com/xiaoyuzhou21/guardvet"
 ---
 
@@ -77,7 +77,7 @@ guardvet doctor --json   # 机器读清单（manifest/1）
 | GPX 生成竖屏海报 | `guardvet make poster <文件.gpx>` | routeposter | 1080×1920 动画 SVG，产物路径在输出里 |
 | 照片元数据/批量图片处理 | `guardvet image meta\|batch` | metamop / dragpic-studio（网页工具） | 无 CLI，只给获取地址；本地处理不上传，不要假装在终端跑过 |
 | 一批文件统一体检+留证据 | `guardvet audit [--policy strict\|standard\|report-only] [--evidence <账本>] <文件...>`，复核 `guardvet audit --verify-evidence <账本>` | guardvet 自有编排（分发给 unpackvet/sendvet/svgvet/mojivet） | missing/skipped 不算通过；strict 必须带证据；账本已断链/为空（strict）/非普通文件/与被审文件相同时拒绝追加、非 0，不要绕过；空账本复核非 0；重复 --policy/--evidence 报错、--verify-evidence 不与文件混用；哈希链不防截断/整本替换：把追加/复核输出的 head 锚定到账本之外，复核带 `--expect-head <head>` 比对，不一致非 0；条目带 `output_truncated:true` 表示工具输出被截断、`output_sha256` 非全量，strict 不通过 |
-| 查全部工具装没装 | `guardvet doctor [--json]` | — | 0 全就绪 · 1 有缺失（附安装命令） |
+| 查全部工具装没装 | `guardvet doctor [--json]` | — | 0 全就绪 · 1 有缺失或异常（文件在但跑不起来报 `[异常]`/`broken:true`，附安装命令，不要当就绪） |
 | 给 agent 一个 MCP 服务器 | `guardvet mcp` | — | stdio，15 个工具聚合，见下节与 `docs/mcp.md` |
 
 语言：默认中文，`--lang en` 切英文（任意位置；全部 CLI 工具

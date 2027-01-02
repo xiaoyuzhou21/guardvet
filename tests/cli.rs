@@ -301,7 +301,7 @@ fn doctor_survives_hung_tool() {
     use std::os::unix::fs::PermissionsExt;
     let dir = temp_dir("fakebin-hung");
     let fake = dir.join("svgvet");
-    std::fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
+    std::fs::write(&fake, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = temp_dir("home-hung");
     let start = std::time::Instant::now();
@@ -411,7 +411,11 @@ fn doctor_reports_version_line_before_tool_hangs() {
     use std::os::unix::fs::PermissionsExt;
     let dir = temp_dir("fakebin-verhang");
     let fake = dir.join("svgvet");
-    std::fs::write(&fake, "#!/bin/sh\necho 'svgvet 9.9.9'\nsleep 30\n").unwrap();
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho 'svgvet 9.9.9'\nexec /bin/sleep 30\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = temp_dir("home-verhang");
     let start = std::time::Instant::now();
@@ -1709,4 +1713,207 @@ fn uninstall_keeps_skill_with_nested_metadata_name() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(skill_md.exists(), "user skill must be kept");
+}
+
+/// doctor 假就绪修复：工具文件在但 --version 非零退出（共享库
+/// 缺失类），必须报 broken/异常且 doctor 非零退出，不能 [ok]
+/// 「全部工具就绪」——agent 拿 doctor 当门禁会被假成功放行。
+#[cfg(unix)]
+#[test]
+fn doctor_broken_tool_not_ready() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("fakebin-broken");
+    let fake = dir.join("unpackvet");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho 'FATAL: shared library missing'\nexit 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("home-broken");
+    let out = guardvet()
+        .args(["doctor", "--json"])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"broken\":true"), "{}", stdout);
+    assert!(stdout.contains("退出码 3"), "{}", stdout);
+    assert!(
+        !stdout.contains("FATAL"),
+        "error line must not pose as version: {}",
+        stdout
+    );
+    let out = guardvet()
+        .args(["doctor"])
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("[异常]"), "{}", stdout);
+    assert!(!stdout.contains("全部工具就绪"), "{}", stdout);
+}
+
+/// audit TOCTOU：文件在检查期间被换，pass 不能绑到没被检查过
+/// 的字节上——检查后复算哈希，不一致记 error、strict 不通过。
+#[cfg(unix)]
+#[test]
+fn audit_file_changed_during_check_is_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("audit-swap-bin");
+    let zip = dir.join("swap.zip");
+    std::fs::write(&zip, "MALICIOUS").unwrap();
+    let fake = dir.join("unpackvet");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nprintf CLEAN > '{}'\necho ok\nexit 0\n",
+            zip.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("audit-swap-home");
+    let out = guardvet()
+        .args(["audit", "--policy", "strict", "--evidence"])
+        .arg(dir.join("swap-led.jsonl"))
+        .arg("--json")
+        .arg(&zip)
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"status\":\"error\""), "{}", stdout);
+    assert!(stdout.contains("\"pass\":false"), "{}", stdout);
+}
+
+/// audit 账本在检查期间被删：strict 拒绝静默起新链报通过，
+/// 且不把账本文件建回来掩盖删除。
+#[cfg(unix)]
+#[test]
+fn audit_ledger_deleted_during_check_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("audit-ledger-bin");
+    let zip = dir.join("a.zip");
+    std::fs::write(&zip, "data").unwrap();
+    let ledger = dir.join("led.jsonl");
+    let fake = dir.join("unpackvet");
+    std::fs::write(&fake, "#!/bin/sh\necho ok\nexit 0\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = temp_dir("audit-ledger-home");
+    let run_audit = |dir: &PathBuf| {
+        guardvet()
+            .args(["audit", "--policy", "strict", "--evidence"])
+            .arg(&ledger)
+            .arg(&zip)
+            .env("PATH", dir)
+            .env("HOME", &home)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run_audit(&dir).status.code(), Some(0));
+    assert!(ledger.exists());
+    // 第二轮：工具在检查期间删账本
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n/bin/rm -f '{}'\necho ok\nexit 0\n",
+            ledger.display()
+        ),
+    )
+    .unwrap();
+    let out = run_audit(&dir);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!ledger.exists(), "ledger must not be silently recreated");
+}
+
+/// MCP 非 UTF-8 请求整行拒绝不执行：此前字符串值内的 GBK
+/// 字节被 lossy 换成 U+FFFD 后照常调用，会查错文件。
+#[cfg(unix)]
+#[test]
+fn mcp_non_utf8_request_not_executed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("mcp-utf8-bin");
+    let home = temp_dir("mcp-utf8-home");
+    let fake = dir.join("unpackvet");
+    std::fs::write(&fake, "#!/bin/sh\necho RAN\nexit 0\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = guardvet()
+        .arg("mcp")
+        .env("PATH", &dir)
+        .env("HOME", &home)
+        .env_remove("USERPROFILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        let mut req = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_archive\",\"arguments\":{\"file\":\"".to_vec();
+        req.extend_from_slice(&[0xC4, 0xE3, 0xBA, 0xC3]);
+        req.extend_from_slice(b".zip\"}}}\n");
+        stdin.write_all(&req).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("-32700"), "{}", stdout);
+    assert!(!stdout.contains("RAN"), "tool must not run: {}", stdout);
+    assert!(stdout.contains("\"id\":2"), "server survives: {}", stdout);
+}
+
+/// install 半装修复：MCP 配置是断链符号链接时整单拒绝，
+/// Skill 不先写（此前 Skill 写成功、MCP 失败留半装）。
+#[cfg(unix)]
+#[test]
+fn install_broken_symlink_mcp_refused_nothing_written() {
+    let home = temp_dir("install-brokenlink");
+    std::os::unix::fs::symlink(home.join("nope/config.json"), home.join(".claude.json")).unwrap();
+    let out = guardvet()
+        .args(["install", "claude", "--yes"])
+        .env("GUARDVET_HOME", &home)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        !home.join(".claude/skills/guardvet/SKILL.md").exists(),
+        "skill must not be written when MCP target is a broken symlink"
+    );
+}
+
+/// 卸载 Skill 删前备份：用户改过的 guardvet Skill（自己的
+/// 笔记）卸载后能在备份里找回，不永久丢失。
+#[test]
+fn uninstall_skill_backed_up_before_delete() {
+    let home = temp_dir("uninstall-backup");
+    let skill_md = home.join(".claude/skills/guardvet/SKILL.md");
+    std::fs::create_dir_all(skill_md.parent().unwrap()).unwrap();
+    std::fs::write(&skill_md, "---\nname: guardvet\n---\nUSER NOTES\n").unwrap();
+    let out = guardvet()
+        .args(["uninstall", "claude", "--skill-only", "--yes"])
+        .env("GUARDVET_HOME", &home)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!skill_md.exists());
+    let backups: Vec<_> = std::fs::read_dir(skill_md.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains("guardvet-bak"))
+        .collect();
+    assert_eq!(backups.len(), 1, "exactly one backup kept");
+    let text = std::fs::read_to_string(backups[0].path()).unwrap();
+    assert!(text.contains("USER NOTES"), "{}", text);
 }

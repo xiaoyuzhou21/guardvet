@@ -503,6 +503,7 @@ fn read_ledger_text(path: &str) -> std::io::Result<String> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn verify_evidence(path: &str, lang: Lang) -> (String, i32) {
     verify_evidence_expect(path, lang, None)
 }
@@ -603,18 +604,28 @@ fn same_file(ledger: &Path, file: &str) -> bool {
     }
 }
 
+/// 预检时账本的状态。追加时与之对账：检查期间账本被删/截断/
+/// 整本替换，绝不静默起新链报通过（此前工具在检查期间 rm 掉
+/// 账本，strict 照样 exit 0，历史无声消失）。并发合法追加只会
+/// 延长链，预检 head 仍在链中，放行。
+enum LedgerState {
+    Absent,
+    Empty,
+    Head(String),
+}
+
 /// 追加前预检（跑工具之前）：非普通文件、账本=被审文件、strict 空账本、
-/// 已有账本断链，一律拒绝且不跑检查。返回 Some((说明, 退出码)) = 拒绝。
-/// 锁内还会再复核一次（append_evidence），预检只是早失败、防改被审文件。
+/// 已有账本断链，一律拒绝且不跑检查。Ok = 预检状态（追加时对账），
+/// Err((说明, 退出码)) = 拒绝。锁内还会再复核一次。
 fn ledger_precheck(
     path: &str,
     files: &[String],
     policy: Policy,
     lang: Lang,
-) -> Option<(String, i32)> {
+) -> Result<LedgerState, (String, i32)> {
     for f in files {
         if same_file(Path::new(path), f) {
-            return Some((
+            return Err((
                 format!(
                     "{}: {}",
                     lang.t(
@@ -628,12 +639,12 @@ fn ledger_precheck(
         }
     }
     if std::fs::symlink_metadata(path).is_err() {
-        return None; // 不存在 = 新链，追加时创建
+        return Ok(LedgerState::Absent); // 不存在 = 新链，追加时创建
     }
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(_) => {
-            return Some((
+            return Err((
                 format!(
                     "{}: {}",
                     lang.t(
@@ -647,7 +658,7 @@ fn ledger_precheck(
         }
     };
     if !meta.is_file() {
-        return Some((
+        return Err((
             format!(
                 "{}: {}",
                 lang.t(
@@ -663,7 +674,7 @@ fn ledger_precheck(
         // 已存在但为空：可能是被清空/截断的旧账本。strict 不得静默起
         // 新链冒充连续证据；只有账本文件不存在才是新链。
         if policy == Policy::Strict {
-            return Some((
+            return Err((
                 format!(
                     "{}: {}",
                     lang.t(
@@ -675,11 +686,27 @@ fn ledger_precheck(
                 1,
             ));
         }
-        return None;
+        return Ok(LedgerState::Empty);
     }
-    let (msg, vcode) = verify_evidence(path, lang);
-    if vcode != 0 {
-        return Some((
+    let text = match read_ledger_text(path) {
+        Ok(t) => t,
+        Err(_) => {
+            return Err((
+                format!(
+                    "{}: {}",
+                    lang.t(
+                        "证据账本读不了，拒绝追加，门禁不通过",
+                        "cannot read evidence ledger; refusing to append, gate fails"
+                    ),
+                    path
+                ),
+                3,
+            ));
+        }
+    };
+    match verify_text(&text, lang) {
+        Ok((_, head)) => Ok(LedgerState::Head(head)),
+        Err((msg, _)) => Err((
             format!(
                 "{}: {}（{}）",
                 lang.t(
@@ -690,9 +717,8 @@ fn ledger_precheck(
                 path
             ),
             1,
-        ));
+        )),
     }
-    None
 }
 
 /// 锁内追加：排他文件锁覆盖「读全本复核 → 取 head 作 prev → 算哈希 →
@@ -702,9 +728,19 @@ fn append_evidence(
     path: &str,
     body: &str,
     policy: Policy,
+    expected: &LedgerState,
     lang: Lang,
 ) -> Result<String, (String, i32)> {
     let fail = |zh: &str, en: &str, code: i32| (lang.t(zh, en).to_string(), code);
+    // 预检时有账本、追加时没了：检查期间被删。绝不重建新链冒充
+    // 连续证据，门禁不通过（也不把文件建回来掩盖删除痕迹）。
+    if matches!(expected, LedgerState::Head(_)) && std::fs::symlink_metadata(path).is_err() {
+        return Err(fail(
+            "证据账本在检查期间被删除，拒绝起新链，门禁不通过",
+            "evidence ledger was deleted during the check; refusing to start a new chain, gate fails",
+            1,
+        ));
+    }
     let existed = std::fs::symlink_metadata(path).is_ok();
     if existed {
         match std::fs::metadata(path) {
@@ -793,6 +829,13 @@ fn append_evidence(
             )
         })?;
         let prev = if text.is_empty() {
+            if matches!(expected, LedgerState::Head(_)) {
+                return Err(fail(
+                    "证据账本在检查期间被清空/截断，拒绝起新链，门禁不通过",
+                    "evidence ledger was cleared/truncated during the check; refusing to start a new chain, gate fails",
+                    1,
+                ));
+            }
             if existed && policy == Policy::Strict {
                 return Err(fail(
                     "证据账本已存在但为空，strict 拒绝在此起新链（可能被清空/截断；确认无误请删掉空文件再跑）",
@@ -804,7 +847,29 @@ fn append_evidence(
         } else {
             // 锁内复核全本：预检之后被并发改坏/截断的账本在这里拦下。
             match verify_text(&text, lang) {
-                Ok((_, head)) => head,
+                Ok((_, head)) => {
+                    // 对账预检 head：当前链必须包含它（并发追加只
+                    // 延长链，head 仍在；截断到更早/整本替换则不在）。
+                    if let LedgerState::Head(want) = expected {
+                        let contains = text.lines().any(|line| {
+                            parse_json_strict(line)
+                                .and_then(|v| {
+                                    v.get("hash")
+                                        .and_then(|h| h.as_str())
+                                        .map(|h| h == want.as_str())
+                                })
+                                .unwrap_or(false)
+                        });
+                        if !contains {
+                            return Err(fail(
+                                "证据账本在检查期间被截断或替换（预检 head 不在当前链中），拒绝追加，门禁不通过",
+                                "evidence ledger was truncated or replaced during the check (precheck head not in current chain); refusing to append, gate fails",
+                                1,
+                            ));
+                        }
+                    }
+                    head
+                }
                 Err((msg, _)) => {
                     return Err((
                         format!(
@@ -991,11 +1056,13 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
     }
     // 追加前预检（非普通文件/账本=被审文件/strict 空账本/已有断链）：
     // 拒绝时不跑检查、不写账本。锁内还会再复核一次。
-    if let Some(path) = &evidence {
-        if let Some(err) = ledger_precheck(path, &files, policy, lang) {
-            return err;
-        }
-    }
+    let ledger_state = match &evidence {
+        Some(path) => match ledger_precheck(path, &files, policy, lang) {
+            Ok(state) => state,
+            Err(err) => return err,
+        },
+        None => LedgerState::Absent,
+    };
     let mut entries = Vec::new();
     for file in &files {
         if std::fs::metadata(file)
@@ -1052,10 +1119,31 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                     });
                 } else {
                     let (code, out, incomplete, truncated) = run_tool(bin, prefix, file, lang);
-                    let status = match (code, incomplete) {
-                        (0, false) => "pass",
-                        (1, false) => "findings",
-                        _ => "error",
+                    // 检查后复算哈希：哈希在检查前算、工具跑完不
+                    // 复核的话，检查期间换文件能把 pass 绑到没被
+                    // 检查过的字节上（TOCTOU）。变了就记 error，
+                    // 证据不为任何一版背书。
+                    let changed = sha256_file(Path::new(file)) != file_sha256;
+                    let status = if changed {
+                        "error"
+                    } else {
+                        match (code, incomplete) {
+                            (0, false) => "pass",
+                            (1, false) => "findings",
+                            _ => "error",
+                        }
+                    };
+                    let detail = if changed {
+                        format!(
+                            "{}\n{}",
+                            lang.t(
+                                "文件在检查期间被修改（检查前后哈希不一致），本次结果作废",
+                                "file changed during the check (hash mismatch before/after); result void"
+                            ),
+                            out.chars().take(300).collect::<String>()
+                        )
+                    } else {
+                        out.chars().take(400).collect()
                     };
                     entries.push(Entry {
                         file: file.clone(),
@@ -1065,7 +1153,7 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                         file_sha256,
                         output_sha256: Some(sha256_hex(out.as_bytes())),
                         output_truncated: truncated,
-                        detail: out.chars().take(400).collect(),
+                        detail,
                     });
                 }
             }
@@ -1105,7 +1193,7 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
     body.push_str("]}");
     let mut evidence_head: Option<String> = None;
     if let Some(path) = &evidence {
-        match append_evidence(path, &body, policy, lang) {
+        match append_evidence(path, &body, policy, &ledger_state, lang) {
             Ok(head) => evidence_head = Some(head),
             Err(err) => return err,
         }

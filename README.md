@@ -46,7 +46,7 @@ guardvet 是**聚合层**，不是把所有工具塞进一个二进制：子命�
 | `guardvet check svg <文件>` | svgvet | AI 生成 SVG 入库前安全+质量双轴审查 |
 | `guardvet check csv <文件>` | mojivet | 中文 CSV 乱码/长数字/公式注入检查（`--fix --out 新文件` 修复） |
 | `guardvet audit allow [路径]` | allowvet | 审计 agent 放行白名单，找静默放行 |
-| `guardvet audit [--policy strict\|standard\|report-only] [--evidence <账本>] <文件...>` | **guardvet 自有** | 跨工具统一体检：按扩展名分发一批文件（压缩包含 .tar.bz2/.tbz2/.bz2）、统一报告、策略门禁、哈希链证据账本（`--verify-evidence` 复核，改一条就断链）；缺失/skipped 不算通过，strict 必须带证据；追加前先复核已有账本，断链拒绝追加不报通过，文件哈希流式全量无大小上限；追加持排他文件锁（并发不坏链），复核走真 JSON 严格解析（额外/重复键、改 format、非 JSON 行都拒绝，合法 JSON 加空格可过），空账本复核非 0 退出、strict 不在已存在空账本上起新链，账本拒绝非普通文件（/dev/null/FIFO/目录）与账本=被审文件；重复 `--policy`/`--evidence` 报错拒绝（后者不能静默降级 strict/换账本），`--verify-evidence` 是独立模式、与文件等混用报错，工具缺失时报告带一键安装命令。**哈希链防中间篡改、不防截断/整本替换**：删尾条或整本换掉后剩下的链仍自洽，要防请把最新一条的 hash（head，追加报告与 `--verify-evidence` 输出都带）锚定到账本之外（提交进 git 或另处存证），复核时 `guardvet audit --verify-evidence <账本> --expect-head <head>` 比对，不一致（截断/删尾条/整本替换）非 0 退出；`--expect-head` 格式不对/没配 `--verify-evidence`/重复给出都报错退出 2；`--evidence`/`--verify-evidence` 的值以 `-` 开头时报错拒绝（下一个开关不会被当路径吞掉，文件名真以 `-` 开头写 `./-名字`），无点文件名（如就叫 `zip`）没有扩展名、如实 skipped 不误分发；工具输出超 200000 字节被截断时报告/账本带 `output_truncated:true`（`output_sha256` 只覆盖已捕获部分），strict 门禁按证据不完整不通过，旧账本无此字段仍可复核 |
+| `guardvet audit [--policy strict\|standard\|report-only] [--evidence <账本>] <文件...>` | **guardvet 自有** | 跨工具统一体检：按扩展名分发一批文件（压缩包含 .tar.bz2/.tbz2/.bz2）、统一报告、策略门禁、哈希链证据账本（`--verify-evidence` 复核，改一条就断链）；缺失/skipped 不算通过，strict 必须带证据；追加前先复核已有账本，断链拒绝追加不报通过，文件哈希流式全量无大小上限；追加持排他文件锁（并发不坏链），复核走真 JSON 严格解析（额外/重复键、改 format、非 JSON 行都拒绝，合法 JSON 加空格可过），空账本复核非 0 退出、strict 不在已存在空账本上起新链，账本拒绝非普通文件（/dev/null/FIFO/目录）与账本=被审文件；重复 `--policy`/`--evidence` 报错拒绝（后者不能静默降级 strict/换账本），`--verify-evidence` 是独立模式、与文件等混用报错，工具缺失时报告带一键安装命令。**哈希链防中间篡改、不防截断/整本替换**：删尾条或整本换掉后剩下的链仍自洽，要防请把最新一条的 hash（head，追加报告与 `--verify-evidence` 输出都带）锚定到账本之外（提交进 git 或另处存证），复核时 `guardvet audit --verify-evidence <账本> --expect-head <head>` 比对，不一致（截断/删尾条/整本替换）非 0 退出；`--expect-head` 格式不对/没配 `--verify-evidence`/重复给出都报错退出 2；`--evidence`/`--verify-evidence` 的值以 `-` 开头时报错拒绝（下一个开关不会被当路径吞掉，文件名真以 `-` 开头写 `./-名字`），无点文件名（如就叫 `zip`）没有扩展名、如实 skipped 不误分发；工具输出超 200000 字节被截断时报告/账本带 `output_truncated:true`（`output_sha256` 只覆盖已捕获部分），strict 门禁按证据不完整不通过，旧账本无此字段仍可复核；文件在检查期间被修改（检查前后哈希不一致）记 error 作废，账本在检查期间被删/清空/截断/替换时拒绝起新链、门禁不通过（并发合法追加只延长链、照常放行） |
 | `guardvet ingest pack\|verify\|...` | ingestvet | 文件喂 agent 前确定性打包 + 回执对账 |
 | `guardvet receipt seal\|verify\|...` | receiptvet | 确定性回执账本 receipt/1 + 污点授权 taint/1 |
 | `guardvet probe run\|batch\|bench\|doctor` | probevet | 有界并行跑外部命令 |
@@ -55,13 +55,13 @@ guardvet 是**聚合层**，不是把所有工具塞进一个二进制：子命�
 | `guardvet make diorama` | dioramafit | 种子生成微缩岛屿 GLB + 预览 |
 | `guardvet make poster <文件.gpx>` | routeposter | GPX 竖屏动画 SVG 海报 |
 | `guardvet image meta\|batch` | metamop / dragpic-studio | 图像网页工具入口（无 CLI，给获取地址） |
-| `guardvet doctor [--json]` | — | 查全部工具安装状态，缺失给安装命令 |
+| `guardvet doctor [--json]` | — | 查全部工具安装状态，缺失给安装命令；文件在但跑不起来（`--version` 非零退出/无法启动/无输出/挂死，或 coursevet 脚本缺 python3）报 `[异常]` 并非 0 退出，JSON 带 `broken`/`broken_reason`，不假就绪 |
 | `guardvet install --list` | — | 探测本机 agent app（Claude Code/Codex/Cursor/Windsurf/Gemini） |
 | `guardvet install <agent> [--yes]` | — | 一键把主 Skill+MCP 装进指定 agent（预览/备份/可卸载）；合并配置严格校验：JSON 重复键、Codex TOML 表头残缺/重复表/点式键定义 guardvet 一律拒绝且不动文件，注释/字符串里的表头字面量不误认 |
 | `guardvet uninstall <agent> [--skill-only|--mcp-only] [--dry-run] [--yes]` | — | 从指定 agent 卸载 guardvet（回滚） |
 | `guardvet mcp` | — | 单 MCP 服务器（stdio），全部子命令聚合为工具 |
 
-参数除 `--lang zh|en`（`--` 之前任意位置，默认中文；全部 CLI 工具都会收到语言转发，coursevet Skill 除外）外原样转发，`--` 之后的参数一律原样透传给底层工具；各工具自己的 `--help` 看完整参数与退出码。退出码透传目标工具；工具未安装为 127，用法错误为 2，`doctor` 有缺失为 1。输出管道被提前关闭（如 `guardvet doctor | head -1`）不再崩溃，退出码仍是命令本身的语义码。非 UTF-8 参数（如 GBK 字节文件名）不再让进程崩溃：转发子命令把原始字节原样交给底层工具，`audit`/`install`/`uninstall` 等内部命令收到非 UTF-8 参数时明确报错退出 2、不假装执行。`--help`/`--version` 带多余参数同样报错退出 2，不静默忽略。
+参数除 `--lang zh|en`（`--` 之前任意位置，默认中文；全部 CLI 工具都会收到语言转发，coursevet Skill 除外）外原样转发，`--` 之后的参数一律原样透传给底层工具；各工具自己的 `--help` 看完整参数与退出码。退出码透传目标工具；工具未安装为 127，用法错误为 2，`doctor` 有缺失或异常为 1。输出管道被提前关闭（如 `guardvet doctor | head -1`）不再崩溃，退出码仍是命令本身的语义码。非 UTF-8 参数（如 GBK 字节文件名）不再让进程崩溃：转发子命令把原始字节原样交给底层工具，`audit`/`install`/`uninstall` 等内部命令收到非 UTF-8 参数时明确报错退出 2、不假装执行。`--help`/`--version` 带多余参数同样报错退出 2，不静默忽略。
 
 旗舰独立仓：[pipefit](https://github.com/xiaoyuzhou21/pipefit)（all-in 主线，descfit 已合并为 pipefit describe）、[unpackvet](https://github.com/xiaoyuzhou21/unpackvet)、[ctxscrub](https://github.com/xiaoyuzhou21/ctxscrub)——也可经 guardvet 子命令调用。enclofit 是硬件玩具，与本品牌切割，仅挂链接。sendvet / allowvet 为维护模式，照常可用。
 

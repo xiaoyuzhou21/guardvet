@@ -616,6 +616,10 @@ struct DoctorRow {
     path: Option<String>,
     version: Option<String>,
     hint: Option<String>,
+    /// 文件在但跑不起来（--version 非零退出/无法启动/无输出/挂死，
+    /// 或 coursevet 脚本缺 python3）：doctor 必须报异常而不是 [ok]，
+    /// agent 拿 doctor 当门禁时假就绪等于假成功放行。
+    broken: Option<String>,
 }
 
 /// MCP/audit 里跑外部工具的默认超时（秒）。直接转发子命令不设超时
@@ -759,23 +763,84 @@ pub(crate) fn run_captured<T: AsRef<OsStr>>(
     })
 }
 
+/// 探版本结果：Ok(版本首行) 或 Broken(原因)。文件在但跑不起来
+/// 绝不能报 [ok]——此前只看首行不看退出码，工具全坏（共享库缺失
+/// exit 3、格式损坏无法启动）doctor 仍报「全部工具就绪」exit 0，
+/// agent 拿 doctor 当门禁会被假就绪放行。
+enum Probe {
+    Ok(String),
+    Broken(ProbeFail),
+}
+
+enum ProbeFail {
+    /// --version 非零退出（带退出码）
+    Exit(i32),
+    /// 被信号杀死
+    Signal,
+    /// 无法启动（格式损坏/权限等）
+    Spawn,
+    /// 退出 0 但没打印任何版本行
+    NoOutput,
+    /// 2 秒内既不退出也不打印
+    Timeout,
+}
+
+impl ProbeFail {
+    fn describe(&self, lang: Lang) -> String {
+        match self {
+            ProbeFail::Exit(c) => lang
+                .t(
+                    &format!("--version 退出码 {}，工具跑不起来", c),
+                    &format!("--version exited {}; tool does not run", c),
+                )
+                .to_string(),
+            ProbeFail::Signal => lang
+                .t(
+                    "--version 被信号杀死，工具跑不起来",
+                    "--version killed by signal; tool does not run",
+                )
+                .to_string(),
+            ProbeFail::Spawn => lang
+                .t(
+                    "无法启动（文件格式损坏或无执行权限）",
+                    "cannot start (corrupt file or not executable)",
+                )
+                .to_string(),
+            ProbeFail::NoOutput => lang
+                .t("--version 无任何输出", "--version printed nothing")
+                .to_string(),
+            ProbeFail::Timeout => lang
+                .t(
+                    "--version 2 秒无响应（挂死）",
+                    "--version unresponsive for 2s (hung)",
+                )
+                .to_string(),
+        }
+    }
+}
+
 /// 探版本带 2 秒超时：PATH 上若有个挂死/等输入的同名坏二进制，
-/// doctor（和 MCP doctor）不能跟着无限挂。超时就杀掉、版本报未知，
-/// 工具仍算 found（装了但探不出版本），不假装没装也不假装正常。
-/// stdout 由线程有界排空：版本输出再长也不会堵满管道被误判挂死。
-/// 首行一到就报：读线程见到换行立刻把首行发回、其余继续排空丢弃，
-/// 主线程拿到首行即杀掉子进程返回。此前要等子进程退出再等读线程
-/// 排空完（500ms 宽限），慢机上读线程调度不及时就把已探到的版本
-/// 误报成未知（CI 时序 flake）；孙进程占着管道时也会白等。
-fn probe_version(path: &Path) -> Option<String> {
-    let mut child = Command::new(path)
+/// doctor（和 MCP doctor）不能跟着无限挂。stdout 由线程有界排空：
+/// 版本输出再长也不会堵满管道被误判挂死。首行到达后给 300ms
+/// 宽限看退出码：坏工具打印错误行后立刻非零退出，要判异常；
+/// 宽限内还没退出的（打印版本后挂住/孙进程占管道）杀掉按版本行
+/// 报 Ok，不无限等。
+fn probe_version(path: &Path) -> Probe {
+    let mut child = match Command::new(path)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+    {
+        Ok(c) => c,
+        Err(_) => return Probe::Broken(ProbeFail::Spawn),
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Probe::Broken(ProbeFail::Spawn);
+    };
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut kept: Vec<u8> = Vec::new();
@@ -816,45 +881,95 @@ fn probe_version(path: &Path) -> Option<String> {
         }
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    // 首行（解析后）与宽限截止：None=还没收到，Some(None)=收到空行
+    let mut line: Option<Option<String>> = None;
+    let mut grace_until: Option<std::time::Instant> = None;
     loop {
-        if let Ok(bytes) = rx.try_recv() {
-            // 首行已到：版本探到了，子进程再挂/再喷都不必等。
-            let _ = child.kill();
-            let _ = child.wait();
-            return parse(&bytes);
+        if line.is_none() {
+            if let Ok(bytes) = rx.try_recv() {
+                line = Some(parse(&bytes));
+                grace_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(300));
+            }
         }
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => {
+                // 已退出：首行可能还没送达（无换行输出/读线程慢），
+                // 给足宽限收首行，慢机上 500ms 不够读线程跑完排空。
+                let version = match line {
+                    Some(v) => v,
+                    None => rx
+                        .recv_timeout(std::time::Duration::from_secs(2))
+                        .ok()
+                        .and_then(|b| parse(&b)),
+                };
+                return match (status.success(), version) {
+                    (true, Some(v)) => Probe::Ok(v),
+                    (true, None) => Probe::Broken(ProbeFail::NoOutput),
+                    (false, _) => match status.code() {
+                        Some(c) => Probe::Broken(ProbeFail::Exit(c)),
+                        None => Probe::Broken(ProbeFail::Signal),
+                    },
+                };
+            }
             Ok(None) => {
-                if std::time::Instant::now() >= deadline {
+                let now = std::time::Instant::now();
+                if let Some(g) = grace_until {
+                    if now >= g {
+                        // 打印了首行但宽限内不退出：杀掉按首行判定，
+                        // 不让挂住的工具拖住 doctor。
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return match line {
+                            Some(Some(v)) => Probe::Ok(v),
+                            _ => Probe::Broken(ProbeFail::NoOutput),
+                        };
+                    }
+                }
+                if now >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
                     // 杀掉后首行可能刚送达，别把已探到的版本丢掉。
-                    return rx.try_recv().ok().and_then(|b| parse(&b));
+                    let version = match line {
+                        Some(v) => v,
+                        None => rx.try_recv().ok().and_then(|b| parse(&b)),
+                    };
+                    return match version {
+                        Some(v) => Probe::Ok(v),
+                        None => Probe::Broken(ProbeFail::Timeout),
+                    };
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(_) => return None,
+            Err(_) => return Probe::Broken(ProbeFail::Spawn),
         }
     }
-    // 子进程已退出但首行未达（无换行输出/读线程慢）：给足宽限，
-    // 慢机上 500ms 不够读线程跑完一轮排空。
-    let bytes = rx.recv_timeout(std::time::Duration::from_secs(2)).ok()?;
-    parse(&bytes)
 }
 
 fn doctor_rows(lang: Lang) -> Vec<DoctorRow> {
     let mut rows = Vec::new();
     for t in TOOLS {
         match locate(t.bin) {
-            Some(p) => rows.push(DoctorRow {
-                name: t.bin,
-                kind: "cli",
-                found: true,
-                version: probe_version(&p),
-                path: Some(p.display().to_string()),
-                hint: None,
-            }),
+            Some(p) => {
+                let (version, broken) = match probe_version(&p) {
+                    Probe::Ok(v) => (Some(v), None),
+                    Probe::Broken(f) => (None, Some(f.describe(lang))),
+                };
+                rows.push(DoctorRow {
+                    name: t.bin,
+                    kind: "cli",
+                    found: true,
+                    version,
+                    path: Some(p.display().to_string()),
+                    // 坏工具同样给安装命令：重装是最直接的修法。
+                    hint: if broken.is_some() {
+                        Some(install_hint(t, lang))
+                    } else {
+                        None
+                    },
+                    broken,
+                })
+            }
             None => rows.push(DoctorRow {
                 name: t.bin,
                 kind: "cli",
@@ -862,18 +977,38 @@ fn doctor_rows(lang: Lang) -> Vec<DoctorRow> {
                 path: None,
                 version: None,
                 hint: Some(install_hint(t, lang)),
+                broken: None,
             }),
         }
     }
     match course_script() {
-        Some(p) => rows.push(DoctorRow {
-            name: "coursevet",
-            kind: "skill",
-            found: true,
-            path: Some(p.display().to_string()),
-            version: None,
-            hint: None,
-        }),
+        Some(p) => {
+            // 脚本在但没 python3 时 course 子命令实际 exit 127，
+            // doctor 不能报 [ok] 假就绪。
+            let broken = if p.extension().map(|e| e == "py").unwrap_or(false)
+                && locate("python3").is_none()
+                && locate("python").is_none()
+            {
+                Some(
+                    lang.t(
+                        "脚本需要 Python 3.9+，但 PATH 上没找到 python3",
+                        "script needs Python 3.9+, but python3 was not found on PATH",
+                    )
+                    .to_string(),
+                )
+            } else {
+                None
+            };
+            rows.push(DoctorRow {
+                name: "coursevet",
+                kind: "skill",
+                found: true,
+                path: Some(p.display().to_string()),
+                version: None,
+                hint: None,
+                broken,
+            })
+        }
         None => rows.push(DoctorRow {
             name: "coursevet",
             kind: "skill",
@@ -884,6 +1019,7 @@ fn doctor_rows(lang: Lang) -> Vec<DoctorRow> {
                 "curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/coursevet/main/install.sh | sh"
                     .to_string(),
             ),
+            broken: None,
         }),
     }
     for (name, url) in [
@@ -900,13 +1036,14 @@ fn doctor_rows(lang: Lang) -> Vec<DoctorRow> {
             path: Some(url.to_string()),
             version: None,
             hint: None,
+            broken: None,
         });
     }
     rows
 }
 
 /// doctor 的 JSON 报告（CLI --json 与 MCP doctor 共用同一份结构）。
-fn doctor_json(rows: &[DoctorRow], missing: usize) -> String {
+fn doctor_json(rows: &[DoctorRow], missing: usize, broken: usize) -> String {
     let mut s = String::from("{\"tool\":\"guardvet\",\"version\":\"");
     s.push_str(VERSION);
     s.push_str("\",\"tools\":[");
@@ -915,24 +1052,30 @@ fn doctor_json(rows: &[DoctorRow], missing: usize) -> String {
             s.push(',');
         }
         s.push_str(&format!(
-            "{{\"name\":\"{}\",\"kind\":\"{}\",\"found\":{},\"path\":{},\"version\":{},\"install_hint\":{}}}",
+            "{{\"name\":\"{}\",\"kind\":\"{}\",\"found\":{},\"path\":{},\"version\":{},\"install_hint\":{},\"broken\":{},\"broken_reason\":{}}}",
             r.name,
             r.kind,
             r.found,
             json_opt_str(r.path.as_deref()),
             json_opt_str(r.version.as_deref()),
             json_opt_str(r.hint.as_deref()),
+            r.broken.is_some(),
+            json_opt_str(r.broken.as_deref()),
         ));
     }
-    s.push_str(&format!("],\"missing\":{}}}", missing));
+    s.push_str(&format!(
+        "],\"missing\":{},\"broken\":{}}}",
+        missing, broken
+    ));
     s
 }
 
 fn doctor(lang: Lang, json: bool) -> i32 {
     let rows = doctor_rows(lang);
     let missing = rows.iter().filter(|r| !r.found).count();
+    let broken = rows.iter().filter(|r| r.broken.is_some()).count();
     if json {
-        sayln!("{}", doctor_json(&rows, missing));
+        sayln!("{}", doctor_json(&rows, missing, broken));
     } else {
         sayln!(
             "{}",
@@ -948,7 +1091,16 @@ fn doctor(lang: Lang, json: bool) -> i32 {
             )
         );
         for r in &rows {
-            if r.found {
+            if let Some(reason) = &r.broken {
+                sayln!(
+                    "  [{}] {:<15} {:<6} {}（{}）",
+                    lang.t("异常", "bad!"),
+                    r.name,
+                    r.kind,
+                    r.path.as_deref().unwrap_or(""),
+                    reason
+                );
+            } else if r.found {
                 let ver = r.version.as_deref().unwrap_or("");
                 sayln!(
                     "  [ok]   {:<15} {:<6} {} {}",
@@ -967,9 +1119,9 @@ fn doctor(lang: Lang, json: bool) -> i32 {
                 );
             }
         }
-        if missing > 0 {
+        if missing > 0 || broken > 0 {
             sayln!();
-            for r in rows.iter().filter(|r| !r.found) {
+            for r in rows.iter().filter(|r| !r.found || r.broken.is_some()) {
                 if let Some(h) = &r.hint {
                     sayln!("--- {}\n{}", r.name, h);
                 }
@@ -984,7 +1136,7 @@ fn doctor(lang: Lang, json: bool) -> i32 {
             );
         }
     }
-    if missing == 0 {
+    if missing == 0 && broken == 0 {
         0
     } else {
         1
@@ -1507,25 +1659,37 @@ fn mcp_call(name: &str, params: Option<&Json>, lang: Lang) -> (String, bool) {
             };
             let rows = doctor_rows(lang);
             let missing = rows.iter().filter(|r| !r.found).count();
-            let code = if missing == 0 { 0 } else { 1 };
+            let broken = rows.iter().filter(|r| r.broken.is_some()).count();
+            let code = if missing == 0 && broken == 0 { 0 } else { 1 };
             if json {
-                return (with_exit(doctor_json(&rows, missing), code), missing > 0);
+                return (
+                    with_exit(doctor_json(&rows, missing, broken), code),
+                    code != 0,
+                );
             }
             let mut text = String::new();
             for r in &rows {
                 text.push_str(&format!(
                     "{} {} {} {}\n",
-                    if r.found { "[ok]" } else { "[missing]" },
+                    if r.broken.is_some() {
+                        "[broken]"
+                    } else if r.found {
+                        "[ok]"
+                    } else {
+                        "[missing]"
+                    },
                     r.name,
                     r.path.as_deref().unwrap_or(""),
-                    r.version.as_deref().unwrap_or("")
+                    r.broken
+                        .as_deref()
+                        .unwrap_or_else(|| r.version.as_deref().unwrap_or(""))
                 ));
                 if let Some(h) = &r.hint {
                     text.push_str(h);
                     text.push('\n');
                 }
             }
-            return (with_exit(text, code), missing > 0);
+            return (with_exit(text, code), code != 0);
         }
         "image_guide" => {
             // 与 CLI image 一致：meta/batch 只回对应一段，未知子命令
@@ -1685,6 +1849,10 @@ const MCP_REQUEST_CAP: usize = 4 * 1024 * 1024;
 enum RequestLine {
     Line(String),
     TooLong,
+    /// 整行不是合法 UTF-8：回 parse error 且绝不执行。此前
+    /// from_utf8_lossy 把字符串值内的 GBK 等字节静默换成 U+FFFD
+    /// 后照常解析调用，会查错文件甚至报通过。
+    BadUtf8,
 }
 
 fn read_request_line<R: BufRead>(reader: &mut R) -> Option<RequestLine> {
@@ -1723,10 +1891,10 @@ fn read_request_line<R: BufRead>(reader: &mut R) -> Option<RequestLine> {
     if too_long {
         Some(RequestLine::TooLong)
     } else {
-        // 非 UTF-8 输入按 parse error 处理，不让整台服务器退出
-        Some(RequestLine::Line(
-            String::from_utf8_lossy(&buf).into_owned(),
-        ))
+        match String::from_utf8(buf) {
+            Ok(line) => Some(RequestLine::Line(line)),
+            Err(_) => Some(RequestLine::BadUtf8),
+        }
     }
 }
 
@@ -1942,16 +2110,33 @@ fn mcp_server(lang: Lang) -> i32 {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut out = io::stdout().lock();
+    // 写响应失败（客户端已断开/EPIPE）就退出：此前忽略写错误，
+    // 客户端断开后后续 tools/call 仍被真执行、结果无人接收，
+    // 带副作用的调用（--fix/seal/assert）不该在无人看守时跑。
+    macro_rules! reply {
+        ($text:expr) => {
+            if writeln!(out, "{}", $text).is_err() || out.flush().is_err() {
+                return 0;
+            }
+        };
+    }
     while let Some(req_line) = read_request_line(&mut reader) {
         let line = match req_line {
             RequestLine::Line(l) => l,
             RequestLine::TooLong => {
-                let _ = writeln!(
-                    out,
-                    "{}",
-                    rpc_error(&Json::Null, -32700, "request too large / 请求过大")
-                );
-                let _ = out.flush();
+                reply!(rpc_error(
+                    &Json::Null,
+                    -32700,
+                    "request too large / 请求过大"
+                ));
+                continue;
+            }
+            RequestLine::BadUtf8 => {
+                reply!(rpc_error(
+                    &Json::Null,
+                    -32700,
+                    "parse error: request is not valid UTF-8 / 请求不是合法 UTF-8，未执行"
+                ));
                 continue;
             }
         };
@@ -1960,13 +2145,11 @@ fn mcp_server(lang: Lang) -> i32 {
             continue;
         }
         let Some(req) = parse_json(line) else {
-            let _ = writeln!(out, "{}", rpc_error(&Json::Null, -32700, "parse error"));
-            let _ = out.flush();
+            reply!(rpc_error(&Json::Null, -32700, "parse error"));
             continue;
         };
         if let Some(r) = mcp_handle(&req, lang) {
-            let _ = writeln!(out, "{}", r);
-            let _ = out.flush();
+            reply!(r);
         }
     }
     0
@@ -2614,6 +2797,67 @@ fn read_existing(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// 落盘前预检目标路径：断链符号链接、目标是目录、父链上有普通
+/// 文件挡路，都在动任何文件之前拒绝。此前断链 MCP 配置被预览成
+/// 「新建配置文件」，Skill 先写成功、MCP 再失败，留下半装状态。
+fn precheck_target(path: &Path, lang: Lang) -> Result<(), String> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => return Ok(()),
+            Ok(_) => {
+                return Err(lang
+                    .t(
+                        &format!("目标 {} 不是普通文件，拒绝写入（没动任何文件）。", path.display()),
+                        &format!(
+                            "Target {} is not a regular file; refusing to write (nothing changed).",
+                            path.display()
+                        ),
+                    )
+                    .to_string())
+            }
+            Err(_) => {
+                return Err(lang
+                    .t(
+                        &format!(
+                            "目标 {} 是断链符号链接（指向不存在的位置），拒绝写入（没动任何文件）。请先修好链接或删掉它再重试。",
+                            path.display()
+                        ),
+                        &format!(
+                            "Target {} is a broken symlink; refusing to write (nothing changed). Fix or remove the link first.",
+                            path.display()
+                        ),
+                    )
+                    .to_string())
+            }
+        }
+    }
+    // 父链：最近的已存在祖先必须是目录，否则建目录必失败。
+    let mut anc = path.parent();
+    while let Some(a) = anc {
+        if std::fs::symlink_metadata(a).is_ok() {
+            if !a.is_dir() {
+                return Err(lang
+                    .t(
+                        &format!(
+                            "目标 {} 的父路径 {} 不是目录，拒绝写入（没动任何文件）。",
+                            path.display(),
+                            a.display()
+                        ),
+                        &format!(
+                            "Parent {} of target {} is not a directory; refusing to write (nothing changed).",
+                            a.display(),
+                            path.display()
+                        ),
+                    )
+                    .to_string());
+            }
+            break;
+        }
+        anc = a.parent();
+    }
+    Ok(())
+}
+
 fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     let Some(home) = agent_home() else {
         esayln!(
@@ -2694,6 +2938,23 @@ fn install_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
     } else {
         None
     };
+
+    // 落盘预检：两处目标都先验，任一处注定写不进去就整单拒绝，
+    // 不先写 Skill 再在 MCP 上失败留半装。
+    if opts.skill {
+        if let Some(sp) = &skill_path {
+            if let Err(e) = precheck_target(sp, lang) {
+                esayln!("{}", e);
+                return 1;
+            }
+        }
+    }
+    if mcp_new.is_some() {
+        if let Err(e) = precheck_target(&mcp_path, lang) {
+            esayln!("{}", e);
+            return 1;
+        }
+    }
 
     // 预览（diff 摘要）：只报将写什么、写到哪，不回显原配置的值。
     sayln!(
@@ -2928,6 +3189,12 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
             }
         }
     };
+    if mcp_removed.is_some() {
+        if let Err(e) = precheck_target(&mcp_path, lang) {
+            esayln!("{}", e);
+            return 1;
+        }
+    }
     sayln!(
         "{}",
         lang.t(
@@ -2990,6 +3257,30 @@ fn uninstall_agent(lang: Lang, a: &AgentApp, opts: &InstallOpts) -> i32 {
                 .map(|t| skill_frontmatter_name(&t).as_deref() == Some("guardvet"))
                 .unwrap_or(false);
             if is_ours {
+                // 删前先备份：用户改过的 guardvet Skill（加了自己
+                // 的笔记）卸载不能永久丢失，与 MCP 配置同规矩。
+                match backup_if_exists(&skill_md) {
+                    Ok(bak) => {
+                        if let Some(b) = bak {
+                            sayln!(
+                                "    {} {}",
+                                lang.t("Skill 备份：", "skill backup:"),
+                                b.display()
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        esayln!(
+                            "  ✗ {}: {}",
+                            skill_md.display(),
+                            lang.t(
+                                &format!("备份失败（{}），未删除。", e),
+                                &format!("backup failed ({}); not deleted.", e)
+                            )
+                        );
+                        return 1;
+                    }
+                }
                 match std::fs::remove_file(&skill_md) {
                     Ok(()) => {
                         sayln!("  ✓ {}", skill_md.display());
