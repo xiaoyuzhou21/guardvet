@@ -815,10 +815,31 @@ fn audit_rejects_duplicate_and_mixed_args_and_hints_missing_tool() {
             "b.jsonl",
         ],
         vec!["audit", "--json", "--verify-evidence", "a.jsonl"],
+        // 带值选项不许把下一个开关当路径吞掉（此前 --evidence --json
+        // 真建出名为 --json 的账本文件）。
+        vec!["audit", "--evidence", "--json", "x.svg"],
+        vec!["audit", "--evidence", "--policy", "strict", "x.svg"],
+        vec![
+            "audit",
+            "--verify-evidence",
+            "--expect-head",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ],
+        vec!["audit", "--evidence"],
+        vec!["audit", "--verify-evidence"],
     ] {
         let (code, out, err) = run_isolated(&args);
         assert_eq!(code, 2, "{args:?} must exit 2: {out} {err}");
     }
+    // --evidence --json 被拒时不得在当前目录建出名为 --json 的账本。
+    let cwd = temp_dir("audit-swallow");
+    let out = guardvet()
+        .args(["audit", "--evidence", "--json", "x.svg"])
+        .current_dir(&cwd)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!cwd.join("--json").exists(), "ledger named --json created");
     let (code, out, _) = run_isolated(&["audit", "x.svg"]);
     assert_eq!(code, 1, "missing tool must not pass: {out}");
     assert!(out.contains("missing"), "{out}");

@@ -176,10 +176,16 @@ impl Policy {
 }
 
 /// 扩展名 → (工具, 前缀参数)。None = 不支持，如实 skipped。
+/// 用 Path::extension 语义：无点文件名（如就叫 `zip`/`csv`）和
+/// 纯隐藏名（`.zip`）没有扩展名，不按名字本身误分发；
+/// 目录名里的点（`a.zip/b`）也不算扩展名。
 fn dispatch(path: &str) -> Option<(&'static str, &'static [&'static str])> {
-    let lower = path.to_ascii_lowercase();
-    let ext = lower.rsplit('.').next().unwrap_or("");
-    match ext {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
         "zip" | "tar" | "gz" | "tgz" | "bz2" | "tbz2" => Some(("unpackvet", &["check"])),
         "docx" | "xlsx" | "pptx" => Some(("sendvet", &["check"])),
         "svg" => Some(("svgvet", &["check"])),
@@ -826,6 +832,20 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
             2,
         )
     };
+    // 带值的选项不许把下一个开关当值吞掉：`--evidence --json`
+    // 此前真建出名为 `--json` 的账本文件、--json 还被吞没；
+    // `--verify-evidence --expect-head <h>` 同理错位。账本文件名
+    // 真以 `-` 开头时写成 `./-名字` 即可。
+    let bad_value = |flag: &str| {
+        (
+            lang.t(
+                &format!("参数 {flag} 缺少值或值以 `-` 开头（下一个开关不会被当路径吞掉；文件名真以 `-` 开头请写 `./-名字`）；未执行任何检查"),
+                &format!("argument {flag} is missing its value or the value starts with `-` (the next flag is never swallowed as a path; write `./-name` for a file really starting with `-`); nothing was checked"),
+            )
+            .to_string(),
+            2,
+        )
+    };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -849,8 +869,8 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                 }
                 i += 1;
                 match args.get(i) {
-                    Some(p) => evidence = Some(p.clone()),
-                    None => return (usage(lang), 2),
+                    Some(p) if !p.starts_with('-') => evidence = Some(p.clone()),
+                    _ => return bad_value("--evidence"),
                 }
             }
             "--verify-evidence" => {
@@ -859,8 +879,8 @@ pub(crate) fn execute(args: &[String], lang: Lang) -> (String, i32) {
                 }
                 i += 1;
                 match args.get(i) {
-                    Some(p) => verify = Some(p.clone()),
-                    None => return (usage(lang), 2),
+                    Some(p) if !p.starts_with('-') => verify = Some(p.clone()),
+                    _ => return bad_value("--verify-evidence"),
                 }
             }
             "--expect-head" => {
@@ -1130,6 +1150,13 @@ mod tests {
         assert_eq!(dispatch("a.bz2").unwrap().0, "unpackvet");
         assert_eq!(dispatch("a.xlsx").unwrap().0, "sendvet");
         assert!(dispatch("a.rar").is_none());
+        // 无点文件名/纯隐藏名没有扩展名，不按名字本身误分发；
+        // 目录名里的点也不算扩展名。
+        assert!(dispatch("zip").is_none());
+        assert!(dispatch("csv").is_none());
+        assert!(dispatch(".zip").is_none());
+        assert!(dispatch("a.zip/b").is_none());
+        assert_eq!(dispatch("dir/a.csv").unwrap().0, "mojivet");
         let (out, code) = execute(&["x.rar".to_string()], Lang::Zh);
         assert_eq!(code, 1); // skipped 不算通过
         assert!(out.contains("skipped"));
